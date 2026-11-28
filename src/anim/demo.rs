@@ -147,18 +147,18 @@ impl<S: Stage, B: Backend> Demo<S, B> {
     }
 
     /// Where each tiled window of workspace `ws` goes (lattice's `layout_monitor`), with its
-    /// place in the cascade.
+    /// monitor.
     fn layout(&self, ws: usize) -> Vec<(WindowId, Rect, usize)> {
         let p = Params { gaps_inner: 8, gaps_outer: 10, ratio: 0.5, splits: &[] };
         let mut out = Vec::new();
         for mon in 0..self.monitors.len() {
             let tiled: Vec<WindowId> = self.wins.iter().filter(|w| w.ws == ws && w.mon == mon && !w.minimized).map(|w| w.h).collect();
             if let Some(f) = self.fullscreen.filter(|f| tiled.contains(f)) {
-                out.push((f, self.area(mon), 0));
+                out.push((f, self.area(mon), mon));
                 continue;
             }
-            for (i, (h, r)) in tiled.iter().zip(layout::tile(LayoutKind::Dwindle, self.area(mon), tiled.len(), &p)).enumerate() {
-                out.push((*h, r, i));
+            for (h, r) in tiled.iter().zip(layout::tile(LayoutKind::Dwindle, self.area(mon), tiled.len(), &p)) {
+                out.push((*h, r, mon));
             }
         }
         out
@@ -194,8 +194,9 @@ impl<S: Stage, B: Backend> Demo<S, B> {
         self.stage.bar(self.workspaces, ws);
         let down = if ws > old { 1 } else { -1 };
         let slide = timing(self.style, Kind::Slide);
-        for (h, target, order) in self.layout(ws) {
-            let mon = self.win(h).mon;
+        let tiles = self.layout(ws);
+        let order = super::cascade(&tiles.iter().map(|&(_, r, mon)| (mon, r)).collect::<Vec<_>>(), down);
+        for ((h, target, mon), order) in tiles.into_iter().zip(order) {
             let start = target.offset(0, down * self.monitors[mon].h);
             let clip = Some(self.to_screen(self.area(mon)));
             let g = Glide::sliding(self.to_screen(start), self.to_screen(target), slide, clip);

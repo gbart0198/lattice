@@ -799,10 +799,11 @@ impl Wm {
         // other's windows pass through.
         let down = if ws > old { 1 } else { -1 };
         let mut targets: HashMap<WindowId, (Rect, usize)> = HashMap::new();
-        for mon in 0..self.monitors.len() {
-            for (i, (h, r)) in self.layout_monitor(ws, mon).0.into_iter().enumerate() {
-                targets.insert(h, (r, i));
-            }
+        let tiles: Vec<(usize, WindowId, Rect)> =
+            (0..self.monitors.len()).flat_map(|mon| self.layout_monitor(ws, mon).0.into_iter().map(move |(h, r)| (mon, h, r))).collect();
+        let order = anim::cascade(&tiles.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), down);
+        for ((_, h, r), i) in tiles.into_iter().zip(order) {
+            targets.insert(h, (r, i));
         }
         let slide = anim::timing(style, Kind::Slide);
         for hwnd in self.workspaces[ws].windows.clone() {

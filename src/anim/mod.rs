@@ -142,6 +142,23 @@ pub fn timing(style: AnimStyle, kind: Kind) -> Timing {
     }
 }
 
+/// Each tile's place in a workspace's cascade (`Timing::stagger`), for a workspace sliding in
+/// upwards (`down` > 0, from below) or downwards. Tiles are (monitor, rect); each monitor has
+/// a cascade of its own. The tiles at its leading edge go first and the ones behind them follow,
+/// so they open gaps rather than slide over the ones ahead. Tiles side by side go together.
+pub fn cascade(tiles: &[(usize, Rect)], down: i32) -> Vec<usize> {
+    let lead = |r: &Rect| if down > 0 { r.y } else { -r.bottom() };
+    tiles
+        .iter()
+        .map(|(mon, r)| {
+            let mut ahead: Vec<i32> = tiles.iter().filter(|t| t.0 == *mon).map(|t| lead(&t.1)).filter(|&e| e < lead(r)).collect();
+            ahead.sort_unstable();
+            ahead.dedup();
+            ahead.len()
+        })
+        .collect()
+}
+
 /// How long a window coming back from a hidden workspace gets to draw before its preview starts
 /// sliding in: apps take two or three frames to paint after being shown, and until then their
 /// preview is blank.
@@ -992,6 +1009,17 @@ mod tests {
         let t1 = a.anims[&1].start;
         a.tick(t1 + t.dur);
         assert_eq!(take(&mut a), ["place 1 0 0", "unfade 1"]);
+    }
+
+    #[test]
+    fn a_workspace_cascades_from_its_leading_edge() {
+        // Dwindle on one monitor: a master on the left, two stacked on the right; one more
+        // window on a second monitor.
+        let tiles = [(0, Rect::new(0, 0, 50, 100)), (0, Rect::new(50, 0, 50, 50)), (0, Rect::new(50, 50, 50, 50)), (1, Rect::new(100, 60, 50, 40))];
+        // Coming up from below: the top edge leads, tiles side by side together.
+        assert_eq!(cascade(&tiles, 1), [0, 0, 1, 0]);
+        // Coming down from above: the bottom edge leads.
+        assert_eq!(cascade(&tiles, -1), [0, 1, 0, 0]);
     }
 
     #[test]
