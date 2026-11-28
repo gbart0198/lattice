@@ -210,7 +210,8 @@ struct Launcher {
 }
 
 static LAUNCHER: OnceLock<Launcher> = OnceLock::new();
-/// The launcher's native window, once Rune has made it (0 before).
+/// The launcher's native window, once Rune has made it (0 before): an HWND on Windows, a window
+/// number on macOS.
 static HWND: AtomicIsize = AtomicIsize::new(0);
 /// The window that had the focus before the launcher opened, for commands that act on it.
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
@@ -251,11 +252,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         .on_focus(ui::on_focus)
         .on_frame_drawn(|_| reveal())
         .on_window(|w| {
-            use rune::raw_window_handle::RawWindowHandle;
-            let hwnd = w.with_raw_handle(|h| match h.as_raw() {
-                RawWindowHandle::Win32(h) => h.hwnd.get(),
-                _ => 0,
-            });
+            let hwnd = w.with_raw_handle(|h| system::window_id(h.as_raw()));
             if let Ok(hwnd) = hwnd
                 && hwnd != 0
             {

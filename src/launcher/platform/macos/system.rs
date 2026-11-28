@@ -207,6 +207,17 @@ pub fn copy_text(text: &str) {
     }
 }
 
+/// The window number of the window behind a Rune window's raw handle (its NSView); 0 if it has
+/// none. On the main thread.
+pub fn window_id(raw: rune::raw_window_handle::RawWindowHandle) -> isize {
+    let rune::raw_window_handle::RawWindowHandle::AppKit(h) = raw else { return 0 };
+    let view = h.ns_view.as_ptr() as *const AnyObject;
+    unsafe {
+        let window: *const AnyObject = msg_send![view, window];
+        if window.is_null() { 0 } else { msg_send![window, windowNumber] }
+    }
+}
+
 pub fn bring_to_front(_hwnd: isize) {}
 
 pub fn uncloak(_hwnd: isize) {}
