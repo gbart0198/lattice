@@ -25,6 +25,8 @@ use crate::layout::Rect;
 use crate::platform::{WindowId, win::{self, Faded}};
 use crate::shared::mark_faded;
 
+pub mod preview;
+
 /// NSFloatingWindowLevel, as the focus border; the launcher and bar stay above.
 const LEVEL: isize = 3;
 /// CanJoinAllSpaces | Stationary | IgnoresCycle.
@@ -227,11 +229,6 @@ pub fn wait_frame() -> bool {
     false
 }
 
-pub mod preview {
-    pub fn run(_args: &[String]) {
-        super::super::unsupported("--animation-preview");
-    }
-}
 
 #[cfg(test)]
 mod tests {
