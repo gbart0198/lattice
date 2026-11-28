@@ -6,8 +6,9 @@
 
 // Release builds have no console window; logs go to %APPDATA%\lattice\lattice.log.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// The macOS back end is stubs (`platform/macos`): shared code that only a real back end calls
-// (window events, IPC, the tour's answers) looks unused there. Drop this once it's written.
+// The macOS back end doesn't draw the focus border, app icons or animations yet, so the shared
+// code for them (`border.rs`'s shape, `AppIcon::new`, preview clipping) and a few Windows-only
+// paths (cloaking, faded windows) are unused there. Drop this once those are written.
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 mod anim;

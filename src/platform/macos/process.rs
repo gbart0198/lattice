@@ -1,5 +1,6 @@
-//! Processes on macOS: starting programs works (through `sh` and `open`); a single-instance
-//! lock is a locked file. Signals between processes aren't written yet.
+//! Processes on macOS: starting programs (through `sh` and `open`), a single-instance lock (a
+//! locked file), signals between lattice processes (a file's timestamp). DPI and consoles are
+//! Windows things: no-ops here.
 
 use std::path::Path;
 use std::process::Command;
@@ -30,24 +31,33 @@ pub fn single_instance(name: &str) -> Option<InstanceLock> {
     }
 }
 
-/// A named flag one process sets and another sees: not written yet, never set.
-pub struct Signal;
+/// A named flag one process sets and another sees: a file in the per-user temporary folder,
+/// set by touching it. Only a touch after `open` counts, so one left by an earlier run doesn't.
+pub struct Signal {
+    path: std::path::PathBuf,
+    opened: std::time::SystemTime,
+}
 
 impl Signal {
-    pub fn open(_name: &str) -> Option<Signal> {
-        super::unsupported("signals between lattice processes");
-        None
+    pub fn open(name: &str) -> Option<Signal> {
+        Some(Signal { path: std::env::temp_dir().join(format!("{name}.signal")), opened: std::time::SystemTime::now() })
     }
 
-    pub fn set(&self) {}
+    pub fn set(&self) {
+        if let Err(e) = std::fs::write(&self.path, b"") {
+            log::warn!("signal {}: {e}", self.path.display());
+        }
+    }
 
     pub fn is_set(&self) -> bool {
-        false
+        std::fs::metadata(&self.path).and_then(|m| m.modified()).is_ok_and(|t| t >= self.opened)
     }
 }
 
-pub fn bring_to_front(_title: &str) {
-    super::unsupported("bringing a window to the front");
+/// Brings the window titled `title` of another lattice process (the settings window) to the
+/// front.
+pub fn bring_to_front(title: &str) {
+    super::win::bring_lattice_window(title);
 }
 
 pub fn allow_set_foreground() {}

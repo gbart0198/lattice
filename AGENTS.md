@@ -11,8 +11,9 @@ state and the WinEvent hooks. A third thread runs only the low-level keyboard ho
 
 **Platforms.** Everything OS-specific is in `platform/` (and `launcher/platform/`, kept apart
 so the launcher imports nothing from the rest of lattice): one back end per OS with the same
-modules and functions, picked at compile time. `platform/windows/` is the real one;
-`platform/macos/` is stubs that log what isn't written yet. Win32 (`windows::`,
+modules and functions, picked at compile time. `platform/windows/` is Win32; `platform/macos/` is
+the Accessibility API (windows), a CGEventTap (keys) and a Unix socket (IPC), with the border,
+animations and icons still stubs that log what isn't written yet. Win32 (`windows::`,
 `std::os::windows`) only goes under a `platform/windows/` folder: `scripts/check-platforms.sh`
 fails otherwise. A new OS call needs a function in both back ends.
 
@@ -129,6 +130,18 @@ cmd.exe /c 'lattice.com query focused'            # JSON: assert on this, not on
   Notepad reopens the user's previous tabs, which shows their document names.
 - Start GUI programs from WSL with `powershell.exe Start-Process` (or `msg exec`), not
   `cmd.exe /c start`, which can block the shell.
+
+### On macOS
+
+Build with `cargo build` and run `target/debug/lattice` from a terminal that has the
+Accessibility permission (System Settings → Privacy & Security → Accessibility); without it
+lattice logs why and sees no windows. `target/debug/lattice --list` shows what it would manage
+without moving anything. The CLI is the same binary (`target/debug/lattice msg …`); it talks
+over `$TMPDIR/lattice.sock`. Quit the clean way with `lattice msg quit`, which moves every
+window on a hidden workspace back on screen; `kill -9` simulates a crash, and the next start
+brings those windows back from `hidden.txt`. Config and log are in `~/.config/lattice`.
+Running it moves the user's windows: ask first, as on Windows. For test windows use apps that
+don't reopen the user's documents (Chess, Calculator floats), not TextEdit or Preview.
 
 ### What the CLI can't reach
 

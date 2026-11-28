@@ -146,6 +146,29 @@ too. To start it elevated at sign-in, use a scheduled task instead of `-Autostar
 schtasks /Create /TN lattice /TR "\"$env:LOCALAPPDATA\Programs\lattice\lattice.exe\"" /SC ONLOGON /RL HIGHEST
 ```
 
+## macOS (preview)
+
+lattice also runs on macOS, from the same code. It's early: it tiles, follows windows as they
+open and close, takes keybinds and answers `lattice msg/query/subscribe`, but there's no
+installer or app bundle yet. Build it with `cargo build --release` and run
+`target/release/lattice`.
+
+- **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
+  first start macOS asks you to allow it in System Settings → Privacy & Security →
+  Accessibility (for the binary, or for the terminal you start it from). Start lattice again
+  afterwards.
+- **Modifiers** map by position on the keyboard: `super` is **Option** (where the Windows key
+  sits on a PC keyboard) and `alt` is **Command**. Ctrl and Shift are themselves. Option+arrows
+  move by word in text fields, so you may want to rebind `focus` if you rely on that.
+- **Workspaces** are lattice's own, not macOS Spaces (which apps can't drive). A window on a
+  hidden workspace is moved off-screen into a corner of its monitor, and moved back when you
+  switch to it. If lattice is killed, its next start brings those windows back.
+- **Files**: the config is `~/.config/lattice/config.toml` (or `$XDG_CONFIG_HOME/lattice`), with
+  the log beside it.
+- **Not there yet**: the focus border, animations, app icons in the bar and launcher, command
+  mode's system commands, an app bundle and updates. Only windows on the current Space are
+  managed, and keys are matched by their position on a US keyboard.
+
 ## Configuration
 
 Press **Win+Alt+Comma** to open the settings window. It floats above everything and is never

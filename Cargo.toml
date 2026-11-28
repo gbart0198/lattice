@@ -64,6 +64,14 @@ features = [
     "Foundation",
 ]
 
+# macOS: used only under src/**/platform/macos/. CoreFoundation, CoreGraphics and the
+# Accessibility API are declared by hand (platform/macos/ffi.rs); objc2 is for AppKit.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSDictionary", "NSValue", "NSGeometry", "NSURL", "NSBundle", "NSObject"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSScreen", "NSWorkspace", "NSRunningApplication"] }
+
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "d37ff4664f4116fa7161daf5202e0c0ecb8c0d1e" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d37ff4664f4116fa7161daf5202e0c0ecb8c0d1e" }

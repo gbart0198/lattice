@@ -1,6 +1,6 @@
-//! The launcher on macOS: not written yet (the Applications folder and Spotlight, NSWorkspace
-//! icons and launching, IOKit, CoreAudio and CoreWLAN). The launcher opens, finds no apps and
-//! offers no system commands; file search uses lattice's own index.
+//! The launcher on macOS: apps from the Applications folders, opened with `open`; file search
+//! uses lattice's own index. Not written yet: icons (NSWorkspace), focusing the launcher's own
+//! window, and command mode's system commands (IOKit, CoreAudio, CoreWLAN).
 
 pub mod bench;
 pub mod control;

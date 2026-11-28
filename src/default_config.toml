@@ -174,7 +174,7 @@ float = true
 # run = "echo %LATTICE_PREVIOUS_WORKSPACE% to %LATTICE_WORKSPACE% >> %TEMP%\\lattice-ws.log"
 
 # Keybinds: "<modifiers>+<key>" = "<command>"
-# Modifiers: super (Windows key), shift, ctrl, alt.
+# Modifiers: super (Windows key), shift, ctrl, alt. On macOS super is Option and alt is Command.
 # Keys: a-z 0-9 f1-f24 return space tab escape backspace delete left right up down
 #       home end pageup pagedown insert comma period minus equal semicolon slash
 #       backslash quote grave bracketleft bracketright
