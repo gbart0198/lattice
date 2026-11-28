@@ -98,6 +98,8 @@ pub fn run(cfg: Config) {
 
     while os::wait() {
         WAKE_POSTED.with(|w| w.set(false));
+        // Glides this batch starts, start together once it's done (`wm.animate` below).
+        wm.hold_animations();
         for cmd in shared::take_commands() {
             push(Item::Command(cmd));
         }

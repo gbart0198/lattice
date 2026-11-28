@@ -10,12 +10,18 @@
 //! and faded the way the real back end does it to other apps' windows: parked off screen, still
 //! drawn, so snapshots of them work. Without the Screen Recording permission the back end has no
 //! snapshots and every window moves at once (issue #46); the preview says so when it starts.
+//!
+//! `LATTICE_ANIM_TRACE=<file>` records what Core Animation shows: every 2 ms, each preview's
+//! position (its presentation layer), written to `<file>` as CSV (`seconds,preview,x,y`, points)
+//! when the demo ends; and how long each snapshot took, on stderr.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::Retained;
@@ -24,11 +30,11 @@ use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
 use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSRect, NSString};
 
-use super::super::ffi::{CGColorCreateSRGB, CGColorRelease, CGPreflightScreenCaptureAccess};
+use super::super::ffi::{CACurrentMediaTime, CGColorCreateSRGB, CGColorRelease, CGPreflightScreenCaptureAccess};
 use super::super::{main_async, on_main, screens, start_alone};
-use super::{Native, layer_rect};
+use super::{Native, layer_rect, presented};
 use crate::anim::demo::{self, ACCENT, BAR_H, BEZEL, LINE, MUTED, PANEL, Scene, Stage, TEXT, TEXT_LINES, WALL};
-use crate::anim::{Backend, Thumb};
+use crate::anim::{Backend, Path, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::Faded};
 
@@ -74,12 +80,39 @@ pub fn run(args: &[String]) {
                 std::process::exit(1);
             }
             let stage = MacStage { spots: spots.clone(), bar_w: bar_rect.w };
-            let backend = DemoBackend { native: Native::default(), spots };
+            let trace = std::env::var_os("LATTICE_ANIM_TRACE").map(|path| (path, start_trace()));
+            let backend = DemoBackend { native: Native::default(), spots, timed: trace.is_some() };
             demo::play(&scene, (x, y), stage, backend);
+            if let Some((path, run)) = trace {
+                run.store(false, Ordering::Relaxed);
+                let rows = on_main(|_| TRACE.with(|t| std::mem::take(&mut *t.borrow_mut())), MAIN_WAIT).unwrap_or_default();
+                let csv: String = rows.iter().map(|(s, t, x, y)| format!("{s:.6},{t},{x:.3},{y:.3}\n")).collect();
+                if let Err(e) = std::fs::write(&path, csv) {
+                    eprintln!("trace: {e}");
+                }
+            }
             std::process::exit(0);
         })
         .expect("spawn the demo thread");
     app.run();
+}
+
+/// Samples where the previews are every 2 ms (on the main thread, into `TRACE`) until the flag
+/// it returns is cleared.
+fn start_trace() -> Arc<AtomicBool> {
+    let run = Arc::new(AtomicBool::new(true));
+    let flag = run.clone();
+    std::thread::spawn(move || {
+        while flag.load(Ordering::Relaxed) {
+            main_async(|_| {
+                let now = unsafe { CACurrentMediaTime() };
+                let shown = presented();
+                TRACE.with(|t| t.borrow_mut().extend(shown.into_iter().map(|(th, x, y)| (now, th, x, y))));
+            });
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    run
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,6 +252,8 @@ impl Stage for MacStage {
 struct DemoBackend {
     native: Native,
     spots: Spots,
+    /// Report how long each snapshot takes (tracing).
+    timed: bool,
 }
 
 impl DemoBackend {
@@ -241,7 +276,12 @@ impl Backend for DemoBackend {
     }
 
     fn preview(&mut self, h: WindowId) -> Option<Thumb> {
-        self.native.preview(h)
+        let t0 = Instant::now();
+        let t = self.native.preview(h);
+        if self.timed {
+            eprintln!("snapshot of {h}: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        t
     }
 
     fn show(&mut self, t: Thumb, at: Rect, clip: Option<Rect>) {
@@ -271,6 +311,18 @@ impl Backend for DemoBackend {
     fn arrived(&self, h: WindowId, r: Rect) -> bool {
         self.spots.borrow().get(&h).is_some_and(|s| s.at == r)
     }
+
+    fn drives_glides(&self) -> bool {
+        self.native.drives_glides()
+    }
+
+    fn glide(&mut self, t: Thumb, path: Path, clip: Option<Rect>) {
+        self.native.glide(t, path, clip);
+    }
+
+    fn warmup(&self) -> Duration {
+        self.native.warmup()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -280,6 +332,8 @@ thread_local! {
     static CANVAS: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static BAR: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static WINDOWS: RefCell<HashMap<WindowId, Retained<NSWindow>>> = RefCell::new(HashMap::new());
+    /// The frame trace: (media time, preview, x, y).
+    static TRACE: RefCell<Vec<(f64, Thumb, f64, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn with_window(h: WindowId, f: impl FnOnce(&NSWindow)) {

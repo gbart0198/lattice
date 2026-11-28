@@ -601,9 +601,18 @@ impl Wm {
         win::hide(hwnd);
     }
 
+    /// Glides started from now on wait for `animate` to start them, together: the WM loop
+    /// holds them over each batch of events and commands, so the time a batch takes (macOS
+    /// snapshots each window it animates) doesn't eat into the start of its glides.
+    pub fn hold_animations(&mut self) {
+        self.anim.hold();
+    }
+
     /// Moves animating windows one frame on. The WM loop calls this on every wakeup; the frame
     /// clock wakes it once a frame while anything moves.
     pub fn animate(&mut self) {
+        // The batch is done: what it started starts now, together.
+        self.anim.release();
         if !self.anim.busy() {
             return;
         }
@@ -820,13 +829,14 @@ impl Wm {
             };
             // Still on screen (sliding away, or carried along by move-to-workspace): its preview
             // turns around from where it is. Otherwise the preview starts a screen below its
-            // spot, after a moment for the window to draw once it's shown (a window just shown
-            // has a blank preview for a frame or two).
+            // spot, after a moment for the window to draw once it's shown where previews are
+            // live (`warmup`: on Windows, a window just shown has a blank preview for a frame
+            // or two).
             let on_screen = !self.hidden.contains_key(&hwnd) || self.anim.is_hiding(hwnd);
             let (from, delay) = if on_screen {
                 (self.rect_of_now(hwnd).unwrap_or(target), Duration::ZERO)
             } else {
-                (target.offset(0, down * height), anim::WARMUP + slide.stagger * order.min(4) as u32)
+                (target.offset(0, down * height), self.anim.warmup() + slide.stagger * order.min(4) as u32)
             };
             let clip = Some(self.tiling_area(w.mon));
             // A hidden window is placed first (it only notes where it'll be shown), so the

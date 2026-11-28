@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{After, Animator, Backend, Glide, Kind, WARMUP, timing};
+use super::{After, Animator, Backend, Glide, Kind, timing};
 use crate::config::AnimStyle;
 use crate::layout::{self, LayoutKind, Params, Rect};
 use crate::platform::{self, WindowId};
@@ -199,7 +199,7 @@ impl<S: Stage, B: Backend> Demo<S, B> {
             let start = target.offset(0, down * self.monitors[mon].h);
             let clip = Some(self.to_screen(self.area(mon)));
             let g = Glide::sliding(self.to_screen(start), self.to_screen(target), slide, clip);
-            self.anim.glide(h, g.delay(WARMUP + slide.stagger * order.min(4) as u32));
+            self.anim.glide(h, g.delay(self.anim.warmup() + slide.stagger * order.min(4) as u32));
             self.place(h, target);
             self.stage.show(h, true);
         }
@@ -332,10 +332,13 @@ pub fn play<S: Stage, B: Backend>(scene: &Scene, origin: (i32, i32), stage: S, b
     let mut next = 0;
     while demo.stage.pump() {
         let t = t0.elapsed().as_secs_f32();
+        // As lattice's loop: what a step starts, starts together once the step is done.
+        demo.anim.hold();
         while next < steps.len() && t >= steps[next].0 {
             (steps[next].1)(&mut demo);
             next += 1;
         }
+        demo.anim.release();
         demo.tick();
         if t >= end && !demo.anim.busy() {
             break;
