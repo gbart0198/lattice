@@ -17,6 +17,9 @@ pub fn background_priority() {
     }
 }
 
+/// Folders whose contents are rarely what you're looking for (lowercase, with separators).
+pub const NOISE: &[&str] = &["\\appdata\\", "\\windows\\", "$recycle.bin", "\\node_modules\\", "\\.git\\", "\\winsxs\\"];
+
 /// The user's home folder (%USERPROFILE%), as shown shortened in results.
 pub fn home() -> Option<String> {
     std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty())

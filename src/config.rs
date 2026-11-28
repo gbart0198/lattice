@@ -203,7 +203,7 @@ pub struct Launcher {
     pub file_ctrl_enter: String,
     pub folder_enter: String,
     pub folder_ctrl_enter: String,
-    /// Folders lattice indexes itself when Everything isn't running; empty means your user folder.
+    /// Folders lattice indexes itself when Everything (Spotlight on macOS) isn't running; empty means your user folder.
     pub index_roots: Vec<String>,
     /// Folder names that index skips, anywhere.
     pub index_exclude: Vec<String>,

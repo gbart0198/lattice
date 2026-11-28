@@ -21,6 +21,9 @@ use windows::core::{PCWSTR, w};
 
 use crate::launcher::everything::{Error, Item};
 
+/// What the launcher calls this back end, in its status line and log.
+pub const NAME: &str = "Everything";
+
 /// Everything 1.4's IPC window class, then 1.5 alpha's (it carries the instance name).
 const WINDOW_CLASSES: [PCWSTR; 2] =
     [w!("EVERYTHING_TASKBAR_NOTIFICATION"), w!("EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)")];

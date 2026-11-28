@@ -1,9 +1,9 @@
 //! File and folder search, the launcher's second mode (type the file prefix, "f" by default,
-//! then a space). Searches run on their own thread: through Everything when it's running, else
-//! through lattice's own [`index`](super::index). Either way results are ranked by the same
+//! then a space). Searches run on their own thread: through the OS's indexer (Everything on
+//! Windows, Spotlight on macOS) when it's running, else through lattice's own [`index`](super::index). Either way results are ranked by the same
 //! fuzzy matcher as apps, plus your history of opening them.
 
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ use rune::AppHandle;
 
 use super::everything::{self, Client};
 use super::index::{self, Index};
+use super::platform::files::NOISE;
 use super::rank::{self, History};
 use super::ui;
 
@@ -91,7 +92,7 @@ pub struct FileOptions {
     /// Typed before a space to switch to file search ("f").
     pub prefix: String,
     pub actions: FileActions,
-    /// Folders lattice's own index walks when Everything isn't running.
+    /// Folders lattice's own index walks when Everything (Spotlight on macOS) isn't running.
     pub index_roots: Vec<PathBuf>,
     /// Folder names that index never walks into ("node_modules").
     pub index_exclude: Vec<String>,
@@ -180,7 +181,7 @@ pub fn start(
     let spawned = std::thread::Builder::new().name("lattice-file-search".into()).spawn(move || {
         let mut client = Client::new();
         if client.is_none() {
-            log::warn!("launcher: no Everything reply window; using lattice's own file index");
+            log::warn!("launcher: no {} client; using lattice's own file index", everything::NAME);
         }
         // The last query, and whether the index answered it.
         let mut last: Option<(u64, String, bool)> = None;
@@ -236,12 +237,16 @@ pub fn start(
                     };
                     if everything_down.as_ref() != Some(&why) {
                         match why {
-                            everything::Error::NotRunning => log::info!("launcher: Everything isn't running; using lattice's file index"),
+                            everything::Error::NotRunning => {
+                                log::info!("launcher: {} isn't running; using lattice's file index", everything::NAME)
+                            }
                             everything::Error::Refused => log::warn!(
                                 "launcher: Everything refused the query (Everything Lite has no IPC; the full version \
                                  refuses while loading); using lattice's file index"
                             ),
-                            everything::Error::NoReply => log::warn!("launcher: Everything didn't answer; using lattice's file index"),
+                            everything::Error::NoReply => {
+                                log::warn!("launcher: {} didn't answer; using lattice's file index", everything::NAME)
+                            }
                         }
                         everything_down = Some(why);
                     }
@@ -357,15 +362,12 @@ fn search_index(
     Some(best.into_iter().map(|(_, h)| h).collect())
 }
 
-/// Folders whose contents are rarely what you're looking for.
-const NOISE: [&str; 6] = ["\\appdata\\", "\\windows\\", "$recycle.bin", "\\node_modules\\", "\\.git\\", "\\winsxs\\"];
-
 /// How well `query` matches the item at `path`: fuzzy on the name, or on the whole path when the
 /// query has a slash in it. Plus history; minus depth and noisy folders.
 fn score(query: &str, path: &str, name_at: usize, history: &History) -> Option<(i32, Vec<usize>)> {
     let name = &path[name_at..];
     let (base, positions) = if query.contains(['\\', '/']) {
-        let m = rank::fuzzy(&query.replace('/', "\\"), path)?;
+        let m = rank::fuzzy(&query.replace(['\\', '/'], MAIN_SEPARATOR_STR), path)?;
         // Highlight only what falls in the name.
         (m.score, m.positions.into_iter().filter(|&p| p >= name_at).map(|p| p - name_at).collect())
     } else {
@@ -373,7 +375,7 @@ fn score(query: &str, path: &str, name_at: usize, history: &History) -> Option<(
         (m.score, m.positions)
     };
     let lower = path.to_lowercase();
-    let depth = path.matches('\\').count() as i32;
+    let depth = path.matches(MAIN_SEPARATOR).count() as i32;
     let noise = if NOISE.iter().any(|n| lower.contains(n)) { 60 } else { 0 };
     Some((base + history.boost(path) - depth.min(15) * 2 - noise, positions))
 }
@@ -413,14 +415,20 @@ mod tests {
     #[test]
     fn scoring_prefers_names_shallow_and_clean() {
         let h = History::default();
+        // Paths written with '/', in this OS's separator.
+        let native = |path: &str| path.replace('/', MAIN_SEPARATOR_STR);
         let s = |path: &str| {
-            let at = path.rfind('\\').unwrap() + 1;
-            score("report", path, at, &h).map(|(s, _)| s).unwrap_or(i32::MIN)
+            let path = native(path);
+            let at = path.rfind(MAIN_SEPARATOR).unwrap() + 1;
+            score("report", &path, at, &h).map(|(s, _)| s).unwrap_or(i32::MIN)
         };
-        assert!(s("C:\\Users\\me\\report.pdf") > s("C:\\Users\\me\\a\\b\\c\\d\\report.pdf"));
-        assert!(s("C:\\Users\\me\\report.pdf") > s("C:\\Users\\me\\AppData\\Local\\report.pdf"));
-        assert_eq!(s("C:\\report\\other.txt"), i32::MIN, "matches the name, not the folder");
-        let (_, pos) = score("src\\main", "C:\\dev\\src\\main.rs", 11, &h).unwrap();
-        assert_eq!(pos, vec![0, 1, 2, 3], "path query highlights within the name");
+        let noisy = format!("/Users/me{}report.pdf", NOISE[0].replace('\\', "/"));
+        assert!(s("/Users/me/report.pdf") > s("/Users/me/a/b/c/d/report.pdf"));
+        assert!(s("/Users/me/report.pdf") > s(&noisy), "noisy folders rank lower");
+        assert_eq!(s("/report/other.txt"), i32::MIN, "matches the name, not the folder");
+        for query in ["src/main", "src\\main"] {
+            let (_, pos) = score(query, &native("/dev/src/main.rs"), 9, &h).unwrap();
+            assert_eq!(pos, vec![0, 1, 2, 3], "path query {query:?} highlights within the name");
+        }
     }
 }
