@@ -167,12 +167,14 @@ installer or app bundle yet. Build it with `cargo build --release` and run
   the log beside it.
 - **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
   disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
-- **Animations** need the Screen Recording permission as well (they glide snapshots of the
-  windows). Without it, windows move instantly. While a window glides, the real one waits
-  out of sight in a corner, and a window that redraws mid-glide shows its new content only
-  when it lands.
-- **Not there yet**: command mode's system commands, `--border-preview` and
-  `--animation-preview`, an app bundle and updates. Only windows on the current Space are
+- **Animations** glide snapshots of the windows, which needs the Screen Recording permission
+  (System Settings → Privacy & Security → Screen & System Audio Recording; restart lattice
+  after allowing it). While a window glides, the real one waits out of sight in a corner, and
+  a window that redraws mid-glide shows its new content only when it lands. Without the
+  permission, a move glides the real window instead, in a few steps; when more than four
+  windows move at once, and on workspace switches, windows move instantly. The log says so
+  once.
+- **Not there yet**: command mode's system commands, an app bundle and updates. Only windows on the current Space are
   managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration
@@ -358,7 +360,8 @@ A window lattice can't animate this way (one running as administrator, say) just
 once. Lattice opens no GPU device for any of this, and the previews show the surfaces apps
 already have; while nothing moves nothing exists, and with animations off nothing runs.
 `lattice --animation-preview swap` (or `move`, `workspace`, `fullscreen`, `minimize`; add
-`fast` for that style) plays one over demo windows without touching your desktop.
+`fast` for that style) plays one over demo windows without touching your desktop. On macOS,
+add `--no-snapshots` to see it as it is without the Screen Recording permission.
 
 ### Guided tour
 

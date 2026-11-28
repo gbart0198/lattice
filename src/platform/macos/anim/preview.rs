@@ -9,7 +9,9 @@
 //! windows, just above normal windows and under the overlay, drawn with layers. They're hidden
 //! and faded the way the real back end does it to other apps' windows: parked off screen, still
 //! drawn, so snapshots of them work. Without the Screen Recording permission the back end has no
-//! snapshots and every window moves at once (issue #46); the preview says so when it starts.
+//! snapshots: moves step the demo windows themselves, and workspace slides happen at once (see
+//! `super`); the preview says so when it starts. `--no-snapshots` plays it that way with the
+//! permission too.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,9 +28,9 @@ use objc2_foundation::{NSRect, NSString};
 
 use super::super::ffi::{CGColorCreateSRGB, CGColorRelease, CGPreflightScreenCaptureAccess};
 use super::super::{main_async, on_main, screens, start_alone};
-use super::{Native, layer_rect};
+use super::{Native, STEPPING, layer_rect};
 use crate::anim::demo::{self, ACCENT, BAR_H, BEZEL, LINE, MUTED, PANEL, Scene, Stage, TEXT, TEXT_LINES, WALL};
-use crate::anim::{Backend, Thumb};
+use crate::anim::{Backend, Stepping, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::Faded};
 
@@ -53,8 +55,9 @@ pub fn run(args: &[String]) {
     let (cw, ch) = scene.size;
     let (x, y) = (primary.work.x + (primary.work.w - cw) / 2, primary.work.y + (primary.work.h - ch) / 2);
     println!("canvas {x} {y} {cw} {ch}");
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
-        eprintln!("no Screen Recording permission: there are no snapshots to animate, so windows move at once (issue #46)");
+    let no_snapshots = args.iter().any(|a| a == "--no-snapshots");
+    if no_snapshots || !unsafe { CGPreflightScreenCaptureAccess() } {
+        eprintln!("no Screen Recording permission: no snapshots, so moves step the real windows and workspace slides are instant");
     }
     let canvas = Rect::new(x, y, cw, ch);
     let monitors = scene.monitors();
@@ -74,7 +77,7 @@ pub fn run(args: &[String]) {
                 std::process::exit(1);
             }
             let stage = MacStage { spots: spots.clone(), bar_w: bar_rect.w };
-            let backend = DemoBackend { native: Native::default(), spots };
+            let backend = DemoBackend { native: Native::default(), spots, no_snapshots };
             demo::play(&scene, (x, y), stage, backend);
             std::process::exit(0);
         })
@@ -219,6 +222,8 @@ impl Stage for MacStage {
 struct DemoBackend {
     native: Native,
     spots: Spots,
+    /// `--no-snapshots`: as without the Screen Recording permission.
+    no_snapshots: bool,
 }
 
 impl DemoBackend {
@@ -241,6 +246,9 @@ impl Backend for DemoBackend {
     }
 
     fn preview(&mut self, h: WindowId) -> Option<Thumb> {
+        if self.no_snapshots {
+            return None;
+        }
         self.native.preview(h)
     }
 
@@ -270,6 +278,10 @@ impl Backend for DemoBackend {
 
     fn arrived(&self, h: WindowId, r: Rect) -> bool {
         self.spots.borrow().get(&h).is_some_and(|s| s.at == r)
+    }
+
+    fn stepping(&self) -> Option<Stepping> {
+        if self.no_snapshots { Some(STEPPING) } else { self.native.stepping() }
     }
 }
 
