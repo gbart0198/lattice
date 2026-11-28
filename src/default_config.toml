@@ -97,8 +97,9 @@ width = 680
 max_results = 8
 
 # File search: type the prefix and a space ("f report") to search files and folders instead
-# of apps; Backspace on an empty field goes back. It uses voidtools Everything when it's
-# running (https://www.voidtools.com: instant, whole-disk), else lattice's own index.
+# of apps; Backspace on an empty field goes back. It uses the OS's file search when it's
+# running (voidtools Everything on Windows, https://www.voidtools.com, instant and whole-disk;
+# Spotlight on macOS), else lattice's own index.
 file_prefix = "f"
 # Window search (the `window-search` command, super+j): every open window on every workspace
 # and monitor, most recently used first; Enter switches to it. Or type this prefix and a space.
@@ -121,7 +122,7 @@ file_enter = "open"
 file_ctrl_enter = "reveal"
 folder_enter = "open"
 folder_ctrl_enter = "copy-path"
-# lattice's own index (only used without Everything): the folders it walks in the background,
+# lattice's own index (only used without Everything or Spotlight): the folders it walks in the background,
 # empty meaning your user folder, and folder names it never walks into.
 index_roots = []
 index_exclude = ["node_modules", ".git", ".svn", ".hg", "target", "__pycache__", ".venv", "venv",

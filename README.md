@@ -18,7 +18,7 @@ and a top bar, with all of its UI drawn by [Rune](https://github.com/anomalyco/r
   Store apps included. Type a few letters, press Enter. Type `f` and a space to fuzzy-search
   files and folders instead: Enter opens, Ctrl+Enter shows a file in its folder or copies a
   folder's path (both configurable). It uses [Everything](https://www.voidtools.com) when it's
-  running, else lattice's own background index of your user folder.
+  running (Spotlight on macOS), else lattice's own background index of your user folder.
 - **Window search** (Win+J): fuzzy-search the titles and apps of every open window, on every
   workspace and monitor, most recently used first. Enter switches straight to it.
 - **Command mode**: type `>` and a space in the launcher to run commands: layouts, workspaces,
@@ -165,6 +165,8 @@ installer or app bundle yet. Build it with `cargo build --release` and run
   switch to it. If lattice is killed, its next start brings those windows back.
 - **Files**: the config is `~/.config/lattice/config.toml` (or `$XDG_CONFIG_HOME/lattice`), with
   the log beside it.
+- **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
+  disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
 - **Animations** need the Screen Recording permission as well (they glide snapshots of the
   windows). Without it, windows move instantly. While a window glides, the real one waits
   out of sight in a corner, and a window that redraws mid-glide shows its new content only

@@ -19,12 +19,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::launcher::everything::{Error, Item};
+use crate::launcher::os_search::{Error, Item};
+
+/// What the launcher calls this back end, in its status line and log.
+pub const NAME: &str = "Everything";
 
 /// Everything 1.4's IPC window class, then 1.5 alpha's (it carries the instance name).
 const WINDOW_CLASSES: [PCWSTR; 2] =
     [w!("EVERYTHING_TASKBAR_NOTIFICATION"), w!("EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)")];
 const COPYDATA_QUERY2W: usize = 18;
+/// `EVERYTHING_SORT_DATE_MODIFIED_DESCENDING`.
+const SORT_DATE_MODIFIED_DESC: u32 = 14;
 const REQUEST_FILE_NAME: u32 = 0x1;
 const REQUEST_PATH: u32 = 0x2;
 const ITEM_FOLDER: u32 = 0x1;
@@ -91,8 +96,8 @@ impl Client {
         }
     }
 
-    /// Runs `search` (Everything's own syntax) and returns up to `max` results, sorted by `sort`.
-    pub fn query(&mut self, search: &str, max: u32, sort: u32) -> Result<Vec<Item>, Error> {
+    /// Runs `search` (Everything's own syntax) and returns up to `max` results, newest first.
+    pub fn query(&mut self, search: &str, max: u32) -> Result<Vec<Item>, Error> {
         let everything = everything_window().ok_or(Error::NotRunning)?;
         self.seq = self.seq.wrapping_add(1) & 0xFFFF;
         let id = REPLY_BASE | self.seq;
@@ -105,7 +110,7 @@ impl Client {
             0,                           // offset
             max,                         // max_results
             REQUEST_FILE_NAME | REQUEST_PATH,
-            sort,
+            SORT_DATE_MODIFIED_DESC,
         ];
         let mut buf: Vec<u8> = header.iter().flat_map(|v| v.to_le_bytes()).collect();
         buf.extend(search.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -209,7 +214,6 @@ fn parse_list(b: &[u8]) -> Option<Vec<Item>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::everything::SORT_DATE_MODIFIED_DESC;
 
     fn push_str(buf: &mut Vec<u8>, s: &str) {
         let units: Vec<u16> = s.encode_utf16().collect();
@@ -255,14 +259,13 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::*;
-    use crate::launcher::everything::SORT_DATE_MODIFIED_DESC;
 
     /// Against a running Everything: `cargo test live_query -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn live_query() {
         let mut c = Client::new().expect("client");
-        match c.query("Downloads", 5, SORT_DATE_MODIFIED_DESC) {
+        match c.query("Downloads", 5) {
             Ok(items) => items.iter().for_each(|i| println!("{} {}", if i.dir { "d" } else { "f" }, i.path)),
             Err(e) => println!("{e:?}"),
         }

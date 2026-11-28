@@ -4,7 +4,7 @@
 //!
 //! - `system`: the app catalog, icons, launching, file actions, focus;
 //! - `control`: command mode's system commands (power, audio output, Wi-Fi);
-//! - `everything`: voidtools Everything's IPC (Windows only; elsewhere it's never running);
+//! - `os_search`: the OS's file search (voidtools Everything's IPC on Windows, Spotlight on macOS);
 //! - `files`: what the file index needs (hidden files, a background thread, the home folder);
 //! - `bench`: what `--launcher-bench` needs (on screen?, typing).
 

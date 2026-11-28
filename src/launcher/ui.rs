@@ -1085,7 +1085,7 @@ fn is_walking(source: Source) -> bool {
 fn source_label(source: Source) -> String {
     match source {
         Source::Idle => String::new(),
-        Source::Everything => "Everything".into(),
+        Source::OsSearch => super::os_search::NAME.into(),
         Source::Index(st) if st.walking => format!("Indexing… {}", thousands(st.found.max(st.entries))),
         Source::Index(st) => format!("{} indexed", thousands(st.entries)),
     }
@@ -1140,12 +1140,14 @@ fn file_row(s: &State, i: usize, hit: &FileHit, t: &Style) -> El {
 /// A folder path for display: your user folder as "~", no trailing separator.
 fn display_dir(dir: &str) -> String {
     static HOME: OnceLock<Option<String>> = OnceLock::new();
-    let dir = dir.strip_suffix('\\').filter(|d| !d.ends_with(':')).unwrap_or(dir);
+    let sep = std::path::MAIN_SEPARATOR;
+    // Not the root's separator ("C:\\", "/").
+    let dir = dir.strip_suffix(sep).filter(|d| !d.is_empty() && !d.ends_with(':')).unwrap_or(dir);
     let home = HOME.get_or_init(super::platform::files::home);
     if let Some(home) = home
         && dir.len() >= home.len()
         && dir[..home.len()].eq_ignore_ascii_case(home)
-        && (dir.len() == home.len() || dir[home.len()..].starts_with('\\'))
+        && (dir.len() == home.len() || dir[home.len()..].starts_with(sep))
     {
         return format!("~{}", &dir[home.len()..]);
     }
@@ -1372,8 +1374,11 @@ mod tests {
 
     #[test]
     fn display_dirs() {
-        assert_eq!(display_dir("D:\\"), "D:\\");
-        assert_eq!(display_dir("D:\\Projects\\"), "D:\\Projects");
+        // Paths written with '/', in this OS's separator.
+        let native = |p: &str| p.replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(display_dir(&native("D:/")), native("D:/"));
+        assert_eq!(display_dir(&native("/")), native("/"));
+        assert_eq!(display_dir(&native("D:/Projects/")), native("D:/Projects"));
         assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(thousands(12), "12");
     }
