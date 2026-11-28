@@ -25,7 +25,7 @@ fails otherwise. A new OS call needs a function in both back ends.
 | Startup and windows already open | `main.rs` `main` → `hooks.rs` `run` → `Wm::new` → `restore_saved_state` (when `state.json` exists) or `adopt_existing` |
 | Tiling | `layout.rs` (pure math: `tile`, `resize_target`); `wm.rs` `retile`, `layout_monitor`, `place_tile` |
 | Workspace switching, focus | `wm.rs` `show_workspace`, `switch_to_workspace`, `focus`, `focus_dir`, `neighbor` |
-| Animations | `anim/mod.rs` timing and glides; `platform/windows/anim/` (`dwm.rs` the DWM-thumbnail overlay that does the drawing, `preview.rs` the `--animation-preview` demo) |
+| Animations | `anim/mod.rs` timing and glides; `anim/demo.rs` the `--animation-preview` scenes, shared by both OSes; `platform/windows/anim/` (`dwm.rs` the DWM-thumbnail overlay that does the drawing, `preview.rs` its GDI canvas for the demo); `platform/macos/anim/` (`mod.rs` snapshots and the overlay, `preview.rs` the demo canvas) |
 | `lattice msg/query/subscribe` | `ipc.rs` (wire format, CLI side, `State` JSON); the transport in `platform/windows/ipc.rs`; requests are queued and answered in `hooks.rs` `run` |
 | Query output | `wm.rs` `Wm::state` builds `ipc::State`; `ipc.rs` `query_json` |
 | `[[hook]]` and subscribe events | `events.rs` (`Tracker::update` diffs state once per batch; `emit`) |
