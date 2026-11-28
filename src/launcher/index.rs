@@ -1,4 +1,4 @@
-//! lattice's own file index, for when Everything (Spotlight on macOS) isn't running: every file and folder under a
+//! lattice's own file index, for when the OS's file search (Everything, Spotlight) isn't running: every file and folder under a
 //! few roots (your user folder by default), walked on a low-priority background thread, kept in
 //! memory and saved to disk so the next start has it straight away.
 //!

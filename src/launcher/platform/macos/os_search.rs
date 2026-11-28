@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::autoreleasepool;
 use objc2_foundation::NSString;
 
-use crate::launcher::everything::{Error, Item};
+use crate::launcher::os_search::{Error, Item};
 
 /// What the launcher calls this back end, in its status line and log.
 pub const NAME: &str = "Spotlight";
@@ -114,9 +114,8 @@ impl Client {
         Some(Client)
     }
 
-    /// Runs `search` (Everything's syntax) and returns up to `max` results, newest first. Only
-    /// Everything's date-modified sort is offered, so `_sort` is that one.
-    pub fn query(&mut self, search: &str, max: u32, _sort: u32) -> Result<Vec<Item>, Error> {
+    /// Runs `search` (Everything's syntax) and returns up to `max` results, newest first.
+    pub fn query(&mut self, search: &str, max: u32) -> Result<Vec<Item>, Error> {
         if !running() {
             return Err(Error::NotRunning);
         }
@@ -252,7 +251,6 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::*;
-    use crate::launcher::everything::SORT_DATE_MODIFIED_DESC;
 
     /// Against this Mac's Spotlight: `cargo test live_query -- --ignored --nocapture`.
     #[test]
@@ -261,7 +259,7 @@ mod live {
         let mut c = Client::new().expect("client");
         for q in ["Downloads", "*c*a*r*g*o*", "ext:toml Cargo"] {
             let t = Instant::now();
-            match c.query(q, 5, SORT_DATE_MODIFIED_DESC) {
+            match c.query(q, 5) {
                 Ok(items) => items.iter().for_each(|i| println!("{q}: {} {}", if i.dir { "d" } else { "f" }, i.path)),
                 Err(e) => println!("{q}: {e:?}"),
             }

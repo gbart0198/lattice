@@ -1085,7 +1085,7 @@ fn is_walking(source: Source) -> bool {
 fn source_label(source: Source) -> String {
     match source {
         Source::Idle => String::new(),
-        Source::Everything => super::everything::NAME.into(),
+        Source::OsSearch => super::os_search::NAME.into(),
         Source::Index(st) if st.walking => format!("Indexing… {}", thousands(st.found.max(st.entries))),
         Source::Index(st) => format!("{} indexed", thousands(st.entries)),
     }

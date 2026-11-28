@@ -15,8 +15,8 @@
 //! - `rank`: fuzzy matching and launch history (pure Rust);
 //! - `platform`: the OS parts, one back end per OS: `system` (app catalog, icons, launching,
 //!   file actions, focus), `control` (command mode's power, audio output and Wi-Fi), the
-//!   `everything` client;
-//! - `files`: file search on its own thread, through `everything` (voidtools Everything's IPC
+//!   `os_search` client;
+//! - `files`: file search on its own thread, through `os_search` (voidtools Everything's IPC
 //!   on Windows, Spotlight on macOS) or, when that isn't running, lattice's own `index`;
 //! - `window_search`: window search ranking (pure Rust; the host lists and switches windows);
 //! - `commands`: command mode's catalog and ranking (pure Rust);
@@ -27,7 +27,7 @@
 
 mod bench;
 mod commands;
-mod everything;
+mod os_search;
 mod files;
 mod index;
 mod platform;

@@ -4,7 +4,7 @@
 
 pub mod bench;
 pub mod control;
-pub mod everything;
+pub mod os_search;
 pub mod files;
 pub mod system;
 

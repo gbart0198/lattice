@@ -1,11 +1,12 @@
-//! File search through the OS's file indexer when it's running: voidtools Everything on Windows,
-//! Spotlight on macOS. The client is the OS back end's (`platform::everything`, named for the
-//! Windows one, whose query syntax the others translate); this is what it returns.
+//! File search through the OS's own file index when it's running: voidtools Everything on
+//! Windows, Spotlight on macOS. The client is the OS back end's (`platform::os_search`); this is
+//! what it returns. Queries are written in Everything's syntax, which other back ends translate.
+//!
+//! A back end provides `NAME` (for the status line and log), `running()`, and a `Client` with
+//! `new() -> Option<Client>` and `query(search, max) -> Result<Vec<Item>, Error>`, which returns
+//! up to `max` results, most recently modified first.
 
-pub use super::platform::everything::{Client, NAME, running};
-
-/// Everything's `EVERYTHING_SORT_DATE_MODIFIED_DESCENDING`.
-pub const SORT_DATE_MODIFIED_DESC: u32 = 14;
+pub use super::platform::os_search::{Client, NAME, running};
 
 /// One result: a file, folder or drive.
 #[derive(Clone, Debug, PartialEq)]

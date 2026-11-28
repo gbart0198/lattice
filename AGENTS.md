@@ -34,7 +34,7 @@ fails otherwise. A new OS call needs a function in both back ends.
 | Config fields and defaults | `config.rs` structs; `default_config.toml` (the commented file users get) |
 | OS calls | `platform/mod.rs` lists the modules; windows and monitors in `platform/windows/win.rs` (`WindowId`, `Hwnd` there, is an `isize`); hidden-window recovery in `shared.rs` (`hidden.txt`) |
 | The bar | `bar.rs`, fed by `Wm::publish` |
-| Launcher | `launcher/`: `mod.rs` entry, `ui.rs` view, `platform/windows/system.rs` app catalog and launching, `rank.rs` scoring, `files.rs` + `everything.rs` + `index.rs` file search, `window_search.rs` window search, `commands.rs` + `platform/windows/control.rs` command mode |
+| Launcher | `launcher/`: `mod.rs` entry, `ui.rs` view, `platform/windows/system.rs` app catalog and launching, `rank.rs` scoring, `files.rs` + `os_search.rs` (the OS's search: Everything, Spotlight) + `index.rs` file search, `window_search.rs` window search, `commands.rs` + `platform/windows/control.rs` command mode |
 | Settings window | `settings/` (separate process, `--settings`; edits config.toml with `toml_edit`); the Setups tab in `settings/setups/` (`model.rs` state, `canvas.rs` canvas and drags, `view.rs` pages, `catalog.rs` the add picker's programs, `io.rs` save/capture/restore, `samples.rs` `--scene setups*` data) |
 | Tour, focus border, updates | `tour/` (asks lattice through `platform/windows/control.rs`), `border.rs` + `platform/windows/border.rs`, `update.rs` + `update_toast.rs` |
 | CLI entry for terminals | `bin/lattice-console.rs` (builds `lattice.com`) |

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::AppHandle;
 
-use super::everything::{self, Client};
+use super::os_search::{self, Client};
 use super::index::{self, Index};
 use super::platform::files::NOISE;
 use super::rank::{self, History};
@@ -92,7 +92,7 @@ pub struct FileOptions {
     /// Typed before a space to switch to file search ("f").
     pub prefix: String,
     pub actions: FileActions,
-    /// Folders lattice's own index walks when Everything (Spotlight on macOS) isn't running.
+    /// Folders lattice's own index walks when the OS's file search isn't running.
     pub index_roots: Vec<PathBuf>,
     /// Folder names that index never walks into ("node_modules").
     pub index_exclude: Vec<String>,
@@ -120,7 +120,8 @@ impl FileHit {
 pub enum Source {
     /// Nothing asked yet.
     Idle,
-    Everything,
+    /// The OS's file search ([`os_search::NAME`]).
+    OsSearch,
     Index(index::Status),
 }
 
@@ -164,7 +165,7 @@ pub fn searcher() -> (Searcher, Receiver<Req>) {
 }
 
 /// Results asked of each backend: the more, the better the fuzzy re-rank, the slower.
-const EVERYTHING_MAX: u32 = 100;
+const OS_SEARCH_MAX: u32 = 100;
 
 pub fn start(
     searcher: &Searcher,
@@ -181,14 +182,14 @@ pub fn start(
     let spawned = std::thread::Builder::new().name("lattice-file-search".into()).spawn(move || {
         let mut client = Client::new();
         if client.is_none() {
-            log::warn!("launcher: no {} client; using lattice's own file index", everything::NAME);
+            log::warn!("launcher: no {} client; using lattice's own file index", os_search::NAME);
         }
         // The last query, and whether the index answered it.
         let mut last: Option<(u64, String, bool)> = None;
-        // Whether our index has been loaded and walked this session (Everything may come and go).
+        // Whether our index has been loaded and walked this session (the OS's search may come and go).
         let mut index_started = false;
-        // Why Everything last failed, so each failure is logged once rather than per keystroke.
-        let mut everything_down: Option<everything::Error> = None;
+        // Why the OS's search last failed, so each failure is logged once rather than per keystroke.
+        let mut os_search_down: Option<os_search::Error> = None;
         let warm = |index: &Arc<Index>| {
             let tx = progress_tx.clone();
             index.refresh(move || {
@@ -207,8 +208,8 @@ pub fn start(
                 }
             }
             if wants_warm || matches!(req, Req::Warm) {
-                // Everything keeps itself current; our index only matters when it can't answer.
-                if !everything::running() || everything_down.is_some() {
+                // The OS's search keeps itself current; our index only matters when it can't answer.
+                if !os_search::running() || os_search_down.is_some() {
                     warm(&index);
                     index_started = true;
                 }
@@ -222,33 +223,33 @@ pub fn start(
                 Req::Warm => continue,
             };
             let history = history.lock().unwrap().snapshot();
-            let answer = client.as_mut().map(|c| search_everything(c, &text, &history, want));
-            let mut source = Source::Everything;
+            let answer = client.as_mut().map(|c| search_os(c, &text, &history, want));
+            let mut source = Source::OsSearch;
             let mut hits = match answer {
                 Some(Ok(hits)) => {
-                    everything_down = None;
+                    os_search_down = None;
                     hits
                 }
-                // Not running, or not answering (Everything Lite has no IPC): use our index.
+                // Not running, or not answering (Everything Lite has no IPC; Spotlight timed out): use our index.
                 failed => {
                     let why = match failed {
                         Some(Err(e)) => e,
-                        _ => everything::Error::NotRunning,
+                        _ => os_search::Error::NotRunning,
                     };
-                    if everything_down.as_ref() != Some(&why) {
+                    if os_search_down.as_ref() != Some(&why) {
                         match why {
-                            everything::Error::NotRunning => {
-                                log::info!("launcher: {} isn't running; using lattice's file index", everything::NAME)
+                            os_search::Error::NotRunning => {
+                                log::info!("launcher: {} isn't running; using lattice's file index", os_search::NAME)
                             }
-                            everything::Error::Refused => log::warn!(
+                            os_search::Error::Refused => log::warn!(
                                 "launcher: Everything refused the query (Everything Lite has no IPC; the full version \
                                  refuses while loading); using lattice's file index"
                             ),
-                            everything::Error::NoReply => {
-                                log::warn!("launcher: {} didn't answer; using lattice's file index", everything::NAME)
+                            os_search::Error::NoReply => {
+                                log::warn!("launcher: {} didn't answer; using lattice's file index", os_search::NAME)
                             }
                         }
-                        everything_down = Some(why);
+                        os_search_down = Some(why);
                     }
                     if !index_started {
                         warm(&index);
@@ -273,20 +274,20 @@ pub fn start(
     }
 }
 
-/// Query text with Everything's `name:value` filters ("ext:pdf") left out, for fuzzy matching.
+/// Query text with the search syntax's `name:value` filters ("ext:pdf") left out, for fuzzy matching.
 fn fuzzy_text(text: &str) -> String {
     text.split_whitespace().filter(|w| !w.contains(':')).collect::<Vec<_>>().join(" ")
 }
 
-/// Everything's literal match first; when that finds few, a wildcard pass that matches the
+/// The OS search's literal match first; when that finds few, a wildcard pass that matches the
 /// letters in order anywhere in the name ("vsc" as `*v*s*c*`), as the fuzzy matcher would.
-fn search_everything(c: &mut Client, text: &str, history: &History, want: usize) -> Result<Vec<FileHit>, everything::Error> {
+fn search_os(c: &mut Client, text: &str, history: &History, want: usize) -> Result<Vec<FileHit>, os_search::Error> {
     let fuzzy = fuzzy_text(text);
-    let mut items = c.query(text.trim(), EVERYTHING_MAX, everything::SORT_DATE_MODIFIED_DESC)?;
+    let mut items = c.query(text.trim(), OS_SEARCH_MAX)?;
     if items.len() < want.max(20)
         && let Some(wild) = wildcard_query(text)
     {
-        for item in c.query(&wild, EVERYTHING_MAX, everything::SORT_DATE_MODIFIED_DESC)? {
+        for item in c.query(&wild, OS_SEARCH_MAX)? {
             if !items.iter().any(|i| i.path == item.path) {
                 items.push(item);
             }
@@ -295,7 +296,7 @@ fn search_everything(c: &mut Client, text: &str, history: &History, want: usize)
     let mut scored: Vec<(i32, FileHit)> = items
         .into_iter()
         .map(|item| {
-            // Everything matched it, perhaps on syntax the fuzzy matcher doesn't know: keep it.
+            // The OS's search matched it, perhaps on syntax the fuzzy matcher doesn't know: keep it.
             let (score, positions) = score(&fuzzy, &item.path, item.name_at, history).unwrap_or((-200, Vec::new()));
             let hit = FileHit { path: item.path.into(), name_at: item.name_at, dir: item.dir, positions };
             (score, hit)
