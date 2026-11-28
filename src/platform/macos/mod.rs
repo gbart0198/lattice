@@ -1,7 +1,6 @@
 //! The macOS back end: windows through the Accessibility API, keys through a CGEventTap, IPC
 //! over a Unix socket. Each module has the Windows back end's functions and contracts; where
-//! macOS can't do something, the module says what it does instead. What isn't written yet says
-//! so in the log, once (`unsupported`).
+//! macOS can't do something, the module says what it does instead, and so does the log, once.
 //!
 //! Besides the shared modules: `ffi` (the C declarations), `cf` and `ax` (safe wrappers over
 //! CoreFoundation and Accessibility), `apps` (running apps), `screens` (monitors), `keys`
@@ -30,17 +29,6 @@ use std::ffi::c_void;
 use std::time::Duration;
 
 use objc2::MainThreadMarker;
-
-/// Logs that `what` isn't implemented on macOS yet, the first time it's asked for.
-pub(crate) fn unsupported(what: &'static str) {
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if g.get_or_insert_with(HashSet::new).insert(what) {
-        log::warn!("macOS: {what} isn't implemented yet");
-    }
-}
 
 /// AppKit for a dev preview that runs alone, without Rune: an accessory app (no Dock icon, no
 /// menu bar, never takes the focus). Make its windows, then `run()` it: its event loop also
