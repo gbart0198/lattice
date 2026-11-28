@@ -20,7 +20,7 @@ use super::apps;
 use super::ax::{self, Element};
 use super::cf::Cf;
 use super::ffi::*;
-use super::park::{self, Drift, Parked, Reveal, RevealStep};
+use super::park::{self, Drift, Parked, Reveal, RevealStep, Slide, SlideStep};
 use super::screens::{self, points};
 use crate::layout::Rect;
 use crate::wm::Event;
@@ -585,6 +585,34 @@ pub fn show(id: WindowId) {
     notify(Event::Show(id));
 }
 
+/// macOS desktops (Spaces) changing: see `park::Slide`.
+static SLIDE: Mutex<Slide> = Mutex::new(Slide::new());
+
+/// macOS reported that the desktop (Space) on screen changed: parked windows are left alone
+/// until the slide settles, and the WM then hears `Event::DesktopChanged`.
+pub(super) fn desktop_changed() {
+    lock(&SLIDE).begin(Instant::now());
+}
+
+/// On another macOS desktop (Space), where lattice can't reach it: the window server has it,
+/// not on screen, and not because it's minimized or its app is hidden. Parked windows keep a
+/// point on screen, so they count as here.
+pub fn on_other_desktop(id: WindowId) -> bool {
+    if server_onscreen(id) != Some(false) {
+        return false;
+    }
+    let Some((el, pid)) = entry(id) else { return false };
+    !app_hidden(pid) && el.bool("AXMinimized") != Some(true)
+}
+
+/// Whether the window server draws a window now; None for one it doesn't have.
+fn server_onscreen(id: WindowId) -> Option<bool> {
+    let list = Cf::owned(unsafe { CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, id as u32) })?;
+    let w = list.array().into_iter().find(|w| w.get(unsafe { kCGWindowNumber }).and_then(|n| n.i64()) == Some(id as i64))?;
+    // The key is left out for a window that isn't on screen.
+    Some(w.get(unsafe { kCGWindowIsOnscreen }).and_then(|b| b.bool()).unwrap_or(false))
+}
+
 /// Whether lattice has `id` parked.
 pub(super) fn is_parked(id: WindowId) -> bool {
     lock(&HIDDEN).contains_key(&id)
@@ -594,6 +622,10 @@ pub(super) fn is_parked(id: WindowId) -> bool {
 /// server has on screen (`on_screen`), with their frames; a parked window not in it is still
 /// parked. With `only`, just that window (its app said it moved).
 pub(super) fn heal_parked(seen: &[(WindowId, i32, Option<Rect>)], only: Option<WindowId>) {
+    // Mid-slide, windows of the desktop being left are still on screen.
+    if lock(&SLIDE).holding(Instant::now()) {
+        return;
+    }
     let ids: Vec<WindowId> = match only {
         Some(id) => vec![id],
         None => lock(&HIDDEN).keys().copied().collect(),
@@ -648,6 +680,12 @@ pub(super) fn heal_parked(seen: &[(WindowId, i32, Option<Rect>)], only: Option<W
 /// done moving get AXEnhancedUserInterface back. Returns when it next has something to do.
 pub(super) fn tick() -> Option<Instant> {
     let now = Instant::now();
+    let slide = lock(&SLIDE).poll(now);
+    match slide {
+        SlideStep::Holding(until) => return Some(until),
+        SlideStep::Settled => notify(Event::DesktopChanged),
+        SlideStep::Idle => {}
+    }
     let pending: Vec<(WindowId, Reveal)> = lock(&REVEALS).iter().map(|(id, r)| (*id, *r)).collect();
     let mut next: Option<Instant> = None;
     for (id, mut r) in pending {

@@ -212,6 +212,7 @@ unsafe extern "C" {
     pub static kCGWindowOwnerPID: CFStringRef;
     pub static kCGWindowName: CFStringRef;
     pub static kCGWindowLayer: CFStringRef;
+    pub static kCGWindowIsOnscreen: CFStringRef;
     pub static kCGWindowBounds: CFStringRef;
 
     pub fn CGWindowListCopyWindowInfo(option: u32, relative_to: CGWindowID) -> CFArrayRef;

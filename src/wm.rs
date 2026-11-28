@@ -42,6 +42,17 @@ pub enum Event {
     /// has stopped hiding it (macOS, where hiding is moving it off-screen).
     #[cfg_attr(windows, allow(dead_code))] // only the macOS back end reports these
     Reappeared(WindowId),
+    /// The macOS desktop (Space) on screen changed, and the slide to it has settled. (Windows'
+    /// virtual desktops arrive as `Cloaked` and `Uncloaked`.)
+    #[cfg_attr(windows, allow(dead_code))]
+    DesktopChanged,
+}
+
+impl Window {
+    /// Minimized or on another desktop: neither tiled nor a focus target.
+    fn out_of_view(&self) -> bool {
+        self.minimized || self.away
+    }
 }
 
 struct Window {
@@ -50,6 +61,9 @@ struct Window {
     mon: usize,
     floating: bool,
     minimized: bool,
+    /// On another macOS desktop (Space), out of lattice's reach: kept on its workspace, but not
+    /// tiled or focused until it's on the desktop on screen again.
+    away: bool,
     /// Nudge the window to redraw after showing it (rule `repaint = true`).
     repaint: bool,
     exe: String,
@@ -457,7 +471,8 @@ impl Wm {
         );
         let name = app_name(&c.exe, &c.title).into();
         let icon = crate::icon::for_window(hwnd);
-        self.windows.insert(hwnd, Window { ws, mon, floating, minimized, repaint, name, icon, exe: c.exe, class: c.class, title: c.title, focused_at: 0 });
+        let away = win::on_other_desktop(hwnd);
+        self.windows.insert(hwnd, Window { ws, mon, floating, minimized, away, repaint, name, icon, exe: c.exe, class: c.class, title: c.title, focused_at: 0 });
 
         let w = &mut self.workspaces[ws];
         let pos = match (self.cfg.general.new_window, w.last_focus) {
@@ -683,7 +698,7 @@ impl Wm {
 
     /// Tiled (not floating or minimized) windows of workspace `ws` on monitor `mon`, in order.
     fn tiled(&self, ws: usize, mon: usize) -> Vec<WindowId> {
-        self.on_monitor(ws, mon).into_iter().filter(|h| self.windows.get(h).is_some_and(|w| !w.floating && !w.minimized)).collect()
+        self.on_monitor(ws, mon).into_iter().filter(|h| self.windows.get(h).is_some_and(|w| !w.floating && !w.out_of_view())).collect()
     }
 
     fn params(&self, ws_idx: usize, mon: usize) -> Params<'_> {
@@ -784,6 +799,9 @@ impl Wm {
         for hwnd in self.workspaces[ws].windows.clone() {
             let w = &self.windows[&hwnd];
             let height = self.monitors.get(w.mon).map_or(0, |m| m.info.rect.h);
+            if w.away {
+                continue;
+            }
             if w.minimized {
                 self.show_window(hwnd);
                 continue;
@@ -874,7 +892,7 @@ impl Wm {
             .get(&mon)
             .copied()
             .filter(|h| here.contains(h))
-            .or_else(|| here.iter().copied().find(|h| !self.windows[h].minimized));
+            .or_else(|| here.iter().copied().find(|h| !self.windows[h].out_of_view()));
         self.focused_monitor = mon;
         match target {
             Some(h) => self.focus(h),
@@ -986,7 +1004,7 @@ impl Wm {
             let mut any = false;
             for h in visible {
                 let w = &self.windows[&h];
-                if w.minimized || Some(h) == exclude || (only_mon.is_some() && w.floating) {
+                if w.out_of_view() || Some(h) == exclude || (only_mon.is_some() && w.floating) {
                     continue;
                 }
                 if let Some(r) = self.rect_of(h) {
@@ -1053,7 +1071,7 @@ impl Wm {
             && !self.windows[&h].floating
         {
             let mon = self.windows[&h].mon;
-            let list: Vec<WindowId> = self.on_monitor(ws, mon).into_iter().filter(|x| !self.windows[x].minimized && !self.windows[x].floating).collect();
+            let list: Vec<WindowId> = self.on_monitor(ws, mon).into_iter().filter(|x| !self.windows[x].out_of_view() && !self.windows[x].floating).collect();
             if let Some(i) = list.iter().position(|x| *x == h) {
                 let n = list.len();
                 let next = match dir {
@@ -1830,7 +1848,38 @@ impl Wm {
                     self.publish();
                 }
             }
+            Event::DesktopChanged => self.desktop_changed(),
         }
+    }
+
+    /// Sorts the windows into those on the desktop now on screen and those left on others, and
+    /// tiles the ones here (Spaceman, AeroSpace and lattice all expect one desktop per display;
+    /// this keeps more than one usable).
+    fn desktop_changed(&mut self) {
+        let mut changed = Vec::new();
+        for (h, w) in self.windows.iter_mut() {
+            let away = win::on_other_desktop(*h);
+            if w.away != away {
+                w.away = away;
+                changed.push((*h, w.ws, away));
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let away = self.windows.values().filter(|w| w.away).count();
+        log::info!("desktop changed: {away} managed window(s) on other desktops");
+        for &(h, ws, away) in &changed {
+            // Here now, but its workspace isn't on screen.
+            if !away && ws != self.active {
+                self.hide_window(h);
+            }
+        }
+        let mut touched: Vec<usize> = changed.iter().map(|c| c.1).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        touched.into_iter().for_each(|ws| self.retile(ws));
+        self.publish();
     }
 
     /// A window on a hidden workspace was shown or activated by its app.
@@ -1877,7 +1926,7 @@ impl Wm {
         let under = self
             .on_monitor(ws, mon)
             .into_iter()
-            .filter(|x| *x != h && !self.windows[x].floating && !self.windows[x].minimized)
+            .filter(|x| *x != h && !self.windows[x].floating && !self.windows[x].out_of_view())
             .find(|x| self.rect_of(*x).is_some_and(|r| r.contains(cursor)));
         if let Some(other) = under {
             let list = &mut self.workspaces[ws].windows;
@@ -1921,7 +1970,7 @@ impl Wm {
         let target = focused.filter(|h| {
             let w = &self.windows[h];
             w.ws == self.active
-                && !w.minimized
+                && !w.out_of_view()
                 && !self.hidden.contains_key(h)
                 && !self.anim.is_animating(*h)
                 && win::is_visible(*h)

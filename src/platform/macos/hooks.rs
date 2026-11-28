@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
+use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification};
 use objc2_foundation::NSNotification;
 
 use super::apps;
@@ -44,6 +44,8 @@ pub(super) enum Incoming {
     MouseUp,
     /// Another app came to the front (from NSWorkspace, on the main thread).
     Activated,
+    /// The macOS desktop (Space) on screen changed (from NSWorkspace, on the main thread).
+    DesktopChanged,
 }
 
 static INBOX: Mutex<Vec<Incoming>> = Mutex::new(Vec::new());
@@ -323,6 +325,11 @@ define_class!(
         fn app_activated(&self, _note: &NSNotification) {
             post(Incoming::Activated);
         }
+
+        #[unsafe(method(desktopChanged:))]
+        fn desktop_changed(&self, _note: &NSNotification) {
+            post(Incoming::DesktopChanged);
+        }
     }
 );
 
@@ -334,13 +341,15 @@ fn report_focused_or_none(pid: i32) {
     push(Event::Foreground(focused.and_then(|el| win::register(el, pid)).unwrap_or(0)));
 }
 
-/// Starts listening for apps coming to the front, for the life of the process.
+/// Starts listening for apps coming to the front and desktops (Spaces) changing, for the life
+/// of the process.
 fn observe_activations(mtm: MainThreadMarker) {
     let observer: Retained<ActivationObserver> = unsafe { msg_send![ActivationObserver::alloc(mtm), init] };
     unsafe {
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         let observer: &AnyObject = &observer;
         center.addObserver_selector_name_object(observer, sel!(appActivated:), Some(NSWorkspaceDidActivateApplicationNotification), None);
+        center.addObserver_selector_name_object(observer, sel!(desktopChanged:), Some(NSWorkspaceActiveSpaceDidChangeNotification), None);
     }
     // The notification center doesn't keep its observers alive.
     std::mem::forget(observer);
@@ -514,6 +523,7 @@ pub fn wait() -> bool {
                 Some(pid) => report_focused_or_none(pid),
                 None => push(Event::Foreground(0)),
             },
+            Incoming::DesktopChanged => win::desktop_changed(),
         }
     }
     if DISPLAYS_CHANGED.swap(false, Ordering::SeqCst) {

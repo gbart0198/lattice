@@ -38,6 +38,11 @@ pub fn is_window(hwnd: Hwnd) -> bool {
 
 /// Whether a hidden window can be activated (take the keyboard focus) while it stays hidden.
 /// Not on Windows: activating a hidden window shows it, and the WM hears about that.
+/// Windows on another virtual desktop are cloaked, which the WM hears as `Event::Cloaked`.
+pub fn on_other_desktop(_: Hwnd) -> bool {
+    false
+}
+
 pub fn focus_reaches_hidden() -> bool {
     false
 }

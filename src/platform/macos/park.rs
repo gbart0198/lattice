@@ -208,6 +208,53 @@ pub fn reveal(r: &mut Reveal, server: Option<Rect>, now: Instant, tol: i32) -> R
     }
 }
 
+/// How long after macOS reports a desktop (Space) change its slide is taken to have settled.
+/// While it runs, windows of both desktops are on screen together and moves can fail, so parked
+/// windows seen on screen then are not coming back (after Spaceman's `SPACE_TRANSITION_SETTLE`).
+pub const SLIDE_SETTLE: Duration = Duration::from_millis(700);
+
+/// A desktop slide: from a change until it settles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Slide {
+    until: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SlideStep {
+    /// No slide under way.
+    Idle,
+    /// A slide under way: hold off until then.
+    Holding(Instant),
+    /// The slide just settled (said once): look at the windows again.
+    Settled,
+}
+
+impl Slide {
+    pub const fn new() -> Self {
+        Slide { until: None }
+    }
+
+    /// macOS reported a change: a second one restarts the wait.
+    pub fn begin(&mut self, now: Instant) {
+        self.until = Some(now + SLIDE_SETTLE);
+    }
+
+    pub fn holding(&self, now: Instant) -> bool {
+        self.until.is_some_and(|u| now < u)
+    }
+
+    pub fn poll(&mut self, now: Instant) -> SlideStep {
+        match self.until {
+            None => SlideStep::Idle,
+            Some(u) if now < u => SlideStep::Holding(u),
+            Some(_) => {
+                self.until = None;
+                SlideStep::Settled
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +430,27 @@ mod tests {
             let at = t + REWRITE_EVERY * i;
             assert_eq!(reveal(&mut r, Some(SPOT.offset(-100 * i as i32, 0)), at, 64), RevealStep::Wait);
         }
+    }
+
+    #[test]
+    fn a_slide_holds_then_settles_once() {
+        let t = Instant::now();
+        let mut s = Slide::new();
+        assert_eq!(s.poll(t), SlideStep::Idle);
+        s.begin(t);
+        assert!(s.holding(t + Duration::from_millis(100)));
+        assert_eq!(s.poll(t + Duration::from_millis(100)), SlideStep::Holding(t + SLIDE_SETTLE));
+        assert_eq!(s.poll(t + SLIDE_SETTLE), SlideStep::Settled);
+        assert_eq!(s.poll(t + SLIDE_SETTLE), SlideStep::Idle);
+        assert!(!s.holding(t + SLIDE_SETTLE));
+    }
+
+    #[test]
+    fn a_second_change_restarts_the_wait() {
+        let t = Instant::now();
+        let mut s = Slide::new();
+        s.begin(t);
+        s.begin(t + Duration::from_millis(500));
+        assert_eq!(s.poll(t + SLIDE_SETTLE), SlideStep::Holding(t + Duration::from_millis(500) + SLIDE_SETTLE));
     }
 }
