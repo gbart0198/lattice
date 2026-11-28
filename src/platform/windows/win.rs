@@ -36,6 +36,12 @@ pub fn is_window(hwnd: Hwnd) -> bool {
     unsafe { IsWindow(Some(h(hwnd))).as_bool() }
 }
 
+/// Whether a hidden window can be activated (take the keyboard focus) while it stays hidden.
+/// Not on Windows: activating a hidden window shows it, and the WM hears about that.
+pub fn focus_reaches_hidden() -> bool {
+    false
+}
+
 pub fn is_visible(hwnd: Hwnd) -> bool {
     unsafe { IsWindowVisible(h(hwnd)).as_bool() }
 }

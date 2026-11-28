@@ -38,6 +38,10 @@ pub enum Event {
     /// A window (any window, system-wide) moved or resized; only the focused one matters, for
     /// the focus border.
     Location(WindowId),
+    /// A window on a hidden workspace that its app keeps putting back on screen: the back end
+    /// has stopped hiding it (macOS, where hiding is moving it off-screen).
+    #[cfg_attr(windows, allow(dead_code))] // only the macOS back end reports these
+    Reappeared(WindowId),
 }
 
 struct Window {
@@ -486,7 +490,11 @@ impl Wm {
         self.anim.cancel(hwnd, false);
         self.pending_hide.remove(&hwnd);
         self.pending_show.remove(&hwnd);
-        self.hidden.remove(&hwnd);
+        // A window lattice stops managing is never left hidden: one still open (macOS can lose
+        // track of a window that is still there) comes back on screen.
+        if self.hidden.remove(&hwnd).is_some() && win::is_window(hwnd) {
+            win::show(hwnd);
+        }
         shared::mark_hidden(hwnd, false);
         // A window that filled a setup's spot (a splash screen, the first window of
         // an app that opens another) gives it up while the restore still waits.
@@ -1756,9 +1764,10 @@ impl Wm {
                         if self.workspaces[self.active].layout == LayoutKind::Monocle {
                             win::raise(h);
                         }
-                    } else if self.settled(h) && win::is_visible(h) && win::foreground() == h {
+                    } else if self.settled(h) && (win::is_visible(h) || win::focus_reaches_hidden()) && win::foreground() == h {
                         // A late event from before a workspace switch also lands here, so
-                        // follow only a window that is really on screen and in front now.
+                        // follow only a window that is really in front now, and (where the OS
+                        // shows a window it activates) on screen.
                         self.activated_elsewhere(h);
                     }
                 } else {
@@ -1809,6 +1818,18 @@ impl Wm {
             }
             // Handled by `update_border`, which runs after each batch of events.
             Event::Location(_) => {}
+            Event::Reappeared(h) => {
+                // Fighting it would make it flicker forever: it joins the workspace on screen,
+                // where it is. (Already unhidden by the back end: no show to wait for.)
+                if self.windows.get(&h).is_some_and(|w| w.ws != self.active) {
+                    log::info!("{h:#x} keeps coming back; moving it to workspace {}", self.active + 1);
+                    self.hidden.remove(&h);
+                    let mon = self.monitor_index_at(win::frame_rect(h).map_or((0, 0), |r| r.center()));
+                    self.windows.get_mut(&h).unwrap().mon = mon;
+                    self.move_window_to_ws(h, self.active, true);
+                    self.publish();
+                }
+            }
         }
     }
 

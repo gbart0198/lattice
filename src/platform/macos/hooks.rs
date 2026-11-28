@@ -16,6 +16,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
+use objc2_foundation::NSNotification;
+
 use super::apps;
 use super::ax::Element;
 use super::cf::{self, Cf};
@@ -36,6 +42,8 @@ pub(super) enum Incoming {
     Ipc(crate::ipc::Request),
     /// The left mouse button went up (from the event tap).
     MouseUp,
+    /// Another app came to the front (from NSWorkspace, on the main thread).
+    Activated,
 }
 
 static INBOX: Mutex<Vec<Incoming>> = Mutex::new(Vec::new());
@@ -87,8 +95,8 @@ const WINDOW_NOTES: &[&str] =
 
 struct AppWatch {
     observer: Cf,
-    /// Windows whose own notifications are on.
-    windows: HashSet<WindowId>,
+    /// The windows watched, by the element their notifications were added to.
+    windows: HashMap<WindowId, Element>,
     /// Every window of the app lattice has heard of (announced, or found at startup).
     seen: HashSet<WindowId>,
 }
@@ -134,10 +142,18 @@ extern "C" fn on_ax(_obs: AXObserverRef, element: AXUIElementRef, note: CFString
                 push(Event::Foreground(id));
             }
         }
-        "AXApplicationActivated" => report_focused(tag as i32),
+        "AXApplicationActivated" => {
+            apps::note_activated(tag as i32);
+            report_focused(tag as i32);
+        }
         "AXApplicationHidden" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Hide(id))),
         "AXApplicationShown" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Show(id))),
         "AXUIElementDestroyed" => {
+            // The element went, but the window may not have (see `win::still_listed`): its new
+            // element is watched by the next `watch_windows`.
+            if win::owner(tag).is_some_and(|pid| win::still_listed(tag, pid)) {
+                return;
+            }
             WATCH.with(|w| {
                 w.borrow_mut().apps.values_mut().for_each(|a| {
                     a.windows.remove(&tag);
@@ -148,6 +164,11 @@ extern "C" fn on_ax(_obs: AXObserverRef, element: AXUIElementRef, note: CFString
             push(Event::Destroy(tag));
         }
         "AXWindowMoved" | "AXWindowResized" => {
+            // A parked window its app (or macOS) moves may be coming back on screen.
+            if win::is_parked(tag) {
+                win::heal_parked(&[], Some(tag));
+                return;
+            }
             if unsafe { CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) } {
                 WATCH.with(|w| w.borrow_mut().dragging = Some(tag));
             }
@@ -181,7 +202,7 @@ fn watch_app(w: &mut Watch, pid: i32) -> bool {
         return false;
     }
     unsafe { CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs.ptr()), kCFRunLoopDefaultMode) };
-    w.apps.insert(pid, AppWatch { observer: obs, windows: HashSet::new(), seen: HashSet::new() });
+    w.apps.insert(pid, AppWatch { observer: obs, windows: HashMap::new(), seen: HashSet::new() });
     true
 }
 
@@ -195,8 +216,8 @@ fn unwatch_app(w: &mut Watch, pid: i32) {
 fn watch_windows(w: &mut Watch, pid: i32) {
     let Some(a) = w.apps.get_mut(&pid) else { return };
     for (id, el) in win::known(pid) {
-        if !a.windows.contains(&id) && add_notes(&a.observer, &el, WINDOW_NOTES, id) {
-            a.windows.insert(id);
+        if a.windows.get(&id) != Some(&el) && add_notes(&a.observer, &el, WINDOW_NOTES, id) {
+            a.windows.insert(id, el);
         }
     }
 }
@@ -231,7 +252,10 @@ fn scan(w: &mut Watch, announce: bool) {
     }
     // Windows on screen that no app has told us about.
     let mut unknown: HashMap<i32, Vec<WindowId>> = HashMap::new();
-    for (id, pid) in win::on_screen() {
+    let seen = win::on_screen();
+    // Parked windows an app put back without saying so.
+    win::heal_parked(&seen, None);
+    for &(id, pid, _) in &seen {
         if w.apps.get(&pid).is_some_and(|a| !a.seen.contains(&id)) {
             unknown.entry(pid).or_default().push(id);
             ask.insert(pid);
@@ -275,6 +299,51 @@ fn report_focused(pid: i32) {
     if let Some(id) = focused.and_then(|el| win::register(el, pid)) {
         push(Event::Foreground(id));
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// App activation (main thread)
+//
+// Which app is in front comes from NSWorkspace (`apps::frontmost`), which AppKit updates on the
+// main thread. The AX notifications that report focus moving to another app reach the WM thread
+// first, so the border, worked out right after them, could still find the old app in front and
+// stay where it was until some other event came along. NSWorkspace's own notification arrives
+// once `frontmost` is up to date: the WM thread then reports the front window again. It also
+// covers apps lattice doesn't watch (a menu-bar app, the desktop), which have no AX observer.
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and this class has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LatticeActivationObserver"]
+    struct ActivationObserver;
+
+    impl ActivationObserver {
+        #[unsafe(method(appActivated:))]
+        fn app_activated(&self, _note: &NSNotification) {
+            post(Incoming::Activated);
+        }
+    }
+);
+
+/// `report_focused`, or, when the app in front has no focused window (Finder showing the desktop,
+/// a menu-bar app), a foreground change to no window: the border goes, as it does on Windows when
+/// the focus leaves every managed window.
+fn report_focused_or_none(pid: i32) {
+    let focused = Element::app(pid).and_then(|a| a.element("AXFocusedWindow")).and_then(win::window_of);
+    push(Event::Foreground(focused.and_then(|el| win::register(el, pid)).unwrap_or(0)));
+}
+
+/// Starts listening for apps coming to the front, for the life of the process.
+fn observe_activations(mtm: MainThreadMarker) {
+    let observer: Retained<ActivationObserver> = unsafe { msg_send![ActivationObserver::alloc(mtm), init] };
+    unsafe {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let observer: &AnyObject = &observer;
+        center.addObserver_selector_name_object(observer, sel!(appActivated:), Some(NSWorkspaceDidActivateApplicationNotification), None);
+    }
+    // The notification center doesn't keep its observers alive.
+    std::mem::forget(observer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -394,6 +463,7 @@ pub fn install() -> Sources {
     spawn_keyboard_thread();
     super::ipc::serve();
     unsafe { CGDisplayRegisterReconfigurationCallback(on_display, std::ptr::null_mut()) };
+    super::main_async(observe_activations);
     // Windows open now are adopted by `Wm::new`: nothing to announce.
     WATCH.with(|w| scan(&mut w.borrow_mut(), false));
     Sources
@@ -406,6 +476,7 @@ pub fn uninstall(_: Sources) {
         pids.into_iter().for_each(|p| unwatch_app(&mut w, p));
     });
     super::ipc::stop();
+    win::restore_all_enhanced();
 }
 
 /// Blocks until the WM thread has something to do: runs the run loop (whose callbacks queue
@@ -420,9 +491,13 @@ pub fn wait() -> bool {
             }
         })
     };
+    // Timed work in the back end (`win::tick`) shortens the wait.
+    let mut next = win::tick();
     while !WOKEN.swap(false, Ordering::SeqCst) {
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, SCAN.as_secs_f64() / 2.0, 1) };
+        let wait = next.map_or(SCAN / 2, |t| t.saturating_duration_since(Instant::now()).min(SCAN / 2));
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait.as_secs_f64(), 1) };
         scan_due();
+        next = win::tick();
     }
     // Also when woken: a WM thread kept busy (a held key, a running animation) still scans.
     scan_due();
@@ -435,6 +510,10 @@ pub fn wait() -> bool {
                     push(Event::MoveSizeEnd(id));
                 }
             }
+            Incoming::Activated => match apps::frontmost() {
+                Some(pid) => report_focused_or_none(pid),
+                None => push(Event::Foreground(0)),
+            },
         }
     }
     if DISPLAYS_CHANGED.swap(false, Ordering::SeqCst) {

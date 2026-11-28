@@ -4,19 +4,23 @@
 //!
 //! Only windows on the current Space are seen: macOS Spaces can't be driven through public
 //! API, so lattice's workspaces are its own. A window on a hidden workspace isn't hidden the
-//! way Windows hides one (macOS has no such thing for another app's window): it's moved
-//! off-screen into a corner of its monitor (as AeroSpace does), and moved back when shown.
+//! way Windows hides one (macOS has no such thing for another app's window): it's parked
+//! off-screen past a corner of its monitor (as AeroSpace and Spaceman do), and moved back when
+//! shown. `park` picks the spot and decides what to do when an app puts a parked window back on
+//! screen or a shown one doesn't arrive; the run loop calls `heal_parked` and `tick` for that.
 //! Where it was is kept here; `hidden.txt` still lists it, so a crash brings it back.
 //!
 //! Rects here are pixels, as everywhere in lattice; `screens` says how they map to points.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
 
 use super::apps;
 use super::ax::{self, Element};
 use super::cf::Cf;
 use super::ffi::*;
+use super::park::{self, Drift, Parked, Reveal, RevealStep};
 use super::screens::{self, points};
 use crate::layout::Rect;
 use crate::wm::Event;
@@ -29,8 +33,10 @@ struct Entry {
 
 /// Every window seen so far, by id.
 static WINDOWS: LazyLock<Mutex<HashMap<WindowId, Entry>>> = LazyLock::new(Default::default);
-/// Windows lattice moved off-screen, and the frame each had (or should get) when shown.
-static HIDDEN: LazyLock<Mutex<HashMap<WindowId, Rect>>> = LazyLock::new(Default::default);
+/// Windows lattice parked off-screen, with the frame each gets when shown.
+static HIDDEN: LazyLock<Mutex<HashMap<WindowId, Parked>>> = LazyLock::new(Default::default);
+/// Windows being shown that the window server doesn't report there yet.
+static REVEALS: LazyLock<Mutex<HashMap<WindowId, Reveal>>> = LazyLock::new(Default::default);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -67,6 +73,7 @@ pub(super) fn register(el: Element, pid: i32) -> Option<WindowId> {
 pub(super) fn forget(id: WindowId) {
     lock(&WINDOWS).remove(&id);
     lock(&HIDDEN).remove(&id);
+    lock(&REVEALS).remove(&id);
 }
 
 /// Forgets every window of an app that quit; their ids.
@@ -75,7 +82,10 @@ pub(super) fn forget_app(pid: i32) -> Vec<WindowId> {
     let ids: Vec<WindowId> = w.iter().filter(|(_, e)| e.pid == pid).map(|(id, _)| *id).collect();
     for id in &ids {
         w.remove(id);
+        lock(&HIDDEN).remove(id);
+        lock(&REVEALS).remove(id);
     }
+    lock(&ENHANCED_STATE).remove(&pid);
     ids
 }
 
@@ -90,17 +100,32 @@ pub(super) fn scan_app(pid: i32) -> Vec<WindowId> {
     app.elements("AXWindows").into_iter().filter_map(|el| register(el, pid)).collect()
 }
 
-/// The normal-level windows on screen now, with their owners' pids: one question to the window
-/// server, which answers even when an app is hung.
-pub(super) fn on_screen() -> Vec<(WindowId, i32)> {
+/// The normal-level windows on screen now, with their owners' pids and where the window server
+/// has them: one question to the window server, which answers even when an app is hung.
+pub(super) fn on_screen() -> Vec<(WindowId, i32, Option<Rect>)> {
     let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
     let Some(list) = Cf::owned(unsafe { CGWindowListCopyWindowInfo(opts, kCGNullWindowID) }) else { return Vec::new() };
     let num = |w: &Cf, key| w.get(key).and_then(|n| n.i64());
     list.array()
         .iter()
         .filter(|w| num(w, unsafe { kCGWindowLayer }) == Some(0))
-        .filter_map(|w| Some((num(w, unsafe { kCGWindowNumber })? as WindowId, num(w, unsafe { kCGWindowOwnerPID })? as i32)))
+        .filter_map(|w| Some((num(w, unsafe { kCGWindowNumber })? as WindowId, num(w, unsafe { kCGWindowOwnerPID })? as i32, bounds(w))))
         .collect()
+}
+
+/// A window-list entry's frame (pixels).
+fn bounds(w: &Cf) -> Option<Rect> {
+    let dict = w.get(unsafe { kCGWindowBounds })?;
+    let mut r = CGRect::default();
+    unsafe { CGRectMakeWithDictionaryRepresentation(dict.ptr(), &mut r) }.then(|| screens::rect_of(r.origin.x, r.origin.y, r.size.width, r.size.height))
+}
+
+/// Where the window server has a window, on screen or off it. Unlike the Accessibility frame,
+/// never stale: it's what is drawn.
+fn server_frame(id: WindowId) -> Option<Rect> {
+    let list = Cf::owned(unsafe { CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, id as u32) })?;
+    let w = list.array().into_iter().find(|w| w.get(unsafe { kCGWindowNumber }).and_then(|n| n.i64()) == Some(id as i64))?;
+    bounds(&w)
 }
 
 /// The owner of any window on screen (or off it), from the window server. Only for windows not
@@ -145,7 +170,19 @@ pub fn own_pid() -> u32 {
 }
 
 pub fn is_window(id: WindowId) -> bool {
-    el(id).is_some_and(|el| el.attr_result("AXRole") != Err(kAXErrorInvalidUIElement))
+    entry(id).is_some_and(|(el, pid)| el.attr_result("AXRole") != Err(kAXErrorInvalidUIElement) || still_listed(id, pid))
+}
+
+/// Whether `pid` still lists window `id`, recording the element it lists it by. A display
+/// change (sleep and wake, a monitor plugged in) can leave the element lattice holds for a
+/// window that is still open invalid, or tell lattice it was destroyed: only the app knows.
+pub(super) fn still_listed(id: WindowId, pid: i32) -> bool {
+    scan_app(pid).contains(&id)
+}
+
+/// The app that owns a window lattice has seen.
+pub(super) fn owner(id: WindowId) -> Option<i32> {
+    lock(&WINDOWS).get(&id).map(|e| e.pid)
 }
 
 fn app_hidden(pid: i32) -> bool {
@@ -168,6 +205,13 @@ pub fn is_visible(id: WindowId) -> bool {
     }
     let minimized = el.bool("AXMinimized") == Some(true);
     minimized || !frame_of(&el).is_some_and(|r| mostly_off_screen(r, &screens::cached()))
+}
+
+/// Whether a hidden window can be activated (take the keyboard focus) while it stays hidden.
+/// Yes: an app brought to the front (Cmd+Tab, the Dock) focuses its window wherever lattice
+/// parked it, and nothing moves it back on screen.
+pub fn focus_reaches_hidden() -> bool {
+    true
 }
 
 pub fn is_minimized(id: WindowId) -> bool {
@@ -237,8 +281,8 @@ fn frame_of(el: &Element) -> Option<Rect> {
 
 /// Where the window is, or, for one lattice moved off-screen, where it will be shown again.
 pub fn frame_rect(id: WindowId) -> Option<Rect> {
-    if let Some(r) = lock(&HIDDEN).get(&id) {
-        return Some(*r);
+    if let Some(p) = lock(&HIDDEN).get(&id) {
+        return Some(p.home);
     }
     let now = frame_of(&el(id)?)?;
     match faded_at(id) {
@@ -250,29 +294,104 @@ pub fn frame_rect(id: WindowId) -> Option<Rect> {
 // ---------------------------------------------------------------------------------------------
 // Moving windows
 
-/// Moves and sizes a window. Size, position, size: the first size can be clamped by the
-/// monitor it's leaving, the last one sticks on the monitor it lands on. Apps with
-/// AXEnhancedUserInterface on (set by assistive tools; Chromium and Electron animate every
-/// move while it is) get it switched off for the move.
-fn set_frame(el: &Element, pid: i32, r: Rect) {
-    let app = Element::app(pid);
-    let enhanced = app.as_ref().and_then(|a| a.bool("AXEnhancedUserInterface")) == Some(true);
-    if enhanced && let Some(a) = &app {
-        a.set_bool("AXEnhancedUserInterface", false);
+// ---------------------------------------------------------------------------------------------
+// AXEnhancedUserInterface
+//
+// Assistive tools (and some window managers) turn an app's AXEnhancedUserInterface on; while
+// it is, Chromium and Electron animate every move they're given. It's switched off before
+// lattice moves an app's windows and back on once lattice has left them alone for
+// `ENHANCED_HOLD`, so a workspace switch or a retile costs one round trip per app, not two per
+// move. Apps without the attribute are remembered and never asked again.
+
+enum Enhanced {
+    /// The app doesn't have the attribute.
+    Unsupported,
+    /// Switched off by lattice; back on at this time.
+    Off(Instant),
+    /// Wasn't on; asked again after this time.
+    NotOn(Instant),
+}
+
+const ENHANCED_HOLD: Duration = Duration::from_millis(250);
+const ENHANCED: &str = "AXEnhancedUserInterface";
+static ENHANCED_STATE: LazyLock<Mutex<HashMap<i32, Enhanced>>> = LazyLock::new(Default::default);
+
+/// Before lattice moves a window of `pid`.
+fn enhanced_off(pid: i32) {
+    let until = Instant::now() + ENHANCED_HOLD;
+    match lock(&ENHANCED_STATE).get_mut(&pid) {
+        Some(Enhanced::Unsupported) => return,
+        Some(Enhanced::Off(t) | Enhanced::NotOn(t)) => {
+            *t = until;
+            return;
+        }
+        None => {}
     }
+    let Some(app) = Element::app(pid) else { return };
+    let state = match app.attr_result(ENHANCED) {
+        Ok(v) if v.bool() == Some(true) => {
+            app.set_bool(ENHANCED, false);
+            Enhanced::Off(until)
+        }
+        Ok(_) => Enhanced::NotOn(until),
+        Err(e) if e == kAXErrorAttributeUnsupported => Enhanced::Unsupported,
+        // A slow or busy app: ask again next time.
+        Err(_) => Enhanced::NotOn(until),
+    };
+    lock(&ENHANCED_STATE).insert(pid, state);
+}
+
+/// Switches AXEnhancedUserInterface back on for apps lattice is done moving (all of them with
+/// `all`, at exit); the soonest time there's more to do.
+fn restore_enhanced(now: Instant, all: bool) -> Option<Instant> {
+    let mut due = Vec::new();
+    let mut next: Option<Instant> = None;
+    lock(&ENHANCED_STATE).retain(|pid, e| match e {
+        Enhanced::Unsupported => true,
+        Enhanced::Off(t) | Enhanced::NotOn(t) if all || *t <= now => {
+            if matches!(e, Enhanced::Off(_)) {
+                due.push(*pid);
+            }
+            false
+        }
+        Enhanced::Off(t) | Enhanced::NotOn(t) => {
+            next = Some(next.map_or(*t, |n| n.min(*t)));
+            true
+        }
+    });
+    for pid in due {
+        if let Some(app) = Element::app(pid) {
+            app.set_bool(ENHANCED, true);
+        }
+    }
+    next
+}
+
+/// At exit: gives apps their AXEnhancedUserInterface back.
+pub(super) fn restore_all_enhanced() {
+    restore_enhanced(Instant::now(), true);
+}
+
+/// Moves and sizes a window. Size, position, size: the first size can be clamped by the
+/// monitor it's leaving, the last one sticks on the monitor it lands on.
+fn set_frame(el: &Element, pid: i32, r: Rect) {
+    enhanced_off(pid);
     let size = CGSize { width: points(r.w), height: points(r.h) };
     el.set_size("AXSize", size);
     el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
     el.set_size("AXSize", size);
-    if enhanced && let Some(a) = &app {
-        a.set_bool("AXEnhancedUserInterface", true);
-    }
+}
+
+/// Moves a window without resizing it.
+fn set_position(el: &Element, pid: i32, x: i32, y: i32) {
+    enhanced_off(pid);
+    el.set_point("AXPosition", CGPoint { x: points(x), y: points(y) });
 }
 
 /// Moves a window so its frame lands on `target`, out of the Dock first if it's minimized.
 pub fn place(id: WindowId, target: Rect) {
-    if let Some(r) = lock(&HIDDEN).get_mut(&id) {
-        *r = target;
+    if let Some(p) = lock(&HIDDEN).get_mut(&id) {
+        p.home = target;
         return;
     }
     let Some((el, pid)) = entry(id) else { return };
@@ -280,6 +399,22 @@ pub fn place(id: WindowId, target: Rect) {
         el.set_bool("AXMinimized", false);
     }
     set_frame(&el, pid, target);
+    // A window being shown is headed here now, not where it was shown to.
+    if let Some(r) = lock(&REVEALS).get_mut(&id) {
+        let now = Instant::now();
+        *r = Reveal { target, since: now, written: now, seen: None };
+    }
+}
+
+/// `r` moved, if need be, so that most of it is on the monitor nearest it.
+fn onto_screen(r: Rect) -> Rect {
+    let mons = screens::cached();
+    if !mostly_off_screen(r, &mons) {
+        return r;
+    }
+    let Some(m) = screens::nearest(&mons, r.center()) else { return r };
+    let w = m.work;
+    Rect::new(r.x.clamp(w.x, (w.right() - r.w).max(w.x)), r.y.clamp(w.y, (w.bottom() - r.h).max(w.y)), r.w, r.h)
 }
 
 /// A window put out of sight for an animation, and where it was. macOS has no way to make
@@ -321,11 +456,11 @@ pub fn fade(id: WindowId) -> Option<Faded> {
     if let Some(r) = faded_at(id) {
         return Some(Faded { at: Some(r) });
     }
-    let el = el(id)?;
+    let (el, pid) = entry(id)?;
     let r = frame_of(&el)?;
     lock(&FADED).get_or_insert_with(HashMap::new).insert(id, r);
-    let (x, y) = hiding_spot(r, &screens::cached());
-    el.set_point("AXPosition", CGPoint { x: points(x), y: points(y) });
+    let s = park_spot(r);
+    set_position(&el, pid, s.x, s.y);
     Some(Faded { at: Some(r) })
 }
 
@@ -336,9 +471,9 @@ pub fn unfade(id: WindowId, f: Faded) {
     if lock(&HIDDEN).contains_key(&id) {
         return;
     }
-    let (Some(r), Some(el)) = (saved, el(id)) else { return };
+    let (Some(r), Some((el, pid))) = (saved, entry(id)) else { return };
     if frame_of(&el).is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
-        el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
+        set_position(&el, pid, r.x, r.y);
     }
 }
 
@@ -373,36 +508,44 @@ pub fn place_overlay(id: WindowId, r: Rect) {
     }
 }
 
-/// Where a window of size `r` goes to be out of sight: its top-left corner 1 point inside the
-/// bottom-right (else bottom-left) corner of its monitor, whichever doesn't put it on another
-/// monitor. (macOS won't move a window entirely off every screen.)
-pub(super) fn hiding_spot(r: Rect, mons: &[MonitorInfo]) -> (i32, i32) {
-    let Some(m) = screens::nearest(mons, r.center()) else { return (r.x, r.y) };
-    let m = m.rect;
-    let spots = [(m.right() - 1, m.bottom() - 1), (m.x - r.w + 1, m.bottom() - 1)];
-    let clear = |&(x, y): &(i32, i32)| {
-        let at = Rect::new(x, y, r.w, r.h);
-        mons.iter().filter(|o| o.rect != m).all(|o| !overlaps(&o.rect, &at))
-    };
-    spots.iter().copied().find(clear).unwrap_or(spots[0])
+/// Where window frame `r` gets parked (see `park::spot`): past a corner of the monitor it's on,
+/// clear of the others, of the menu bars and of the Dock, one point of it showing.
+fn park_spot(r: Rect) -> Rect {
+    let mons = screens::cached();
+    let work: Vec<Rect> = mons.iter().map(|m| m.work).collect();
+    let whole: Vec<Rect> = mons.iter().map(|m| m.rect).collect();
+    let output = screens::nearest(&mons, r.center()).map_or(r, |m| m.work);
+    park::spot(r, output, &work, &whole, one_point())
 }
 
-fn overlaps(a: &Rect, b: &Rect) -> bool {
-    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+/// One point, in pixels: what a parked window leaves showing.
+fn one_point() -> i32 {
+    screens::scale().round().max(1.0) as i32
+}
+
+/// `park::TOLERANCE_PT` in pixels.
+fn tolerance() -> i32 {
+    (park::TOLERANCE_PT * screens::scale()).round() as i32
 }
 
 /// Moves a window off-screen (see the module comment).
 pub fn hide(id: WindowId) {
-    let Some(el) = el(id) else { return };
+    let Some((el, pid)) = entry(id) else { return };
     if lock(&HIDDEN).contains_key(&id) {
         return;
     }
+    lock(&REVEALS).remove(&id);
     // A window that slid away is already out of sight; it was where `fade` found it.
     let faded = lock(&FADED).as_mut().and_then(|m| m.remove(&id));
-    let Some(r) = faded.or_else(|| frame_of(&el)) else { return };
-    lock(&HIDDEN).insert(id, r);
-    let (x, y) = hiding_spot(r, &screens::cached());
-    el.set_point("AXPosition", CGPoint { x: points(x), y: points(y) });
+    let now = server_frame(id).or_else(|| frame_of(&el));
+    let Some(home) = faded.or(now) else { return };
+    // Never shown back off-screen: one already out of sight (its app put it there, or it's
+    // still sliding) comes back on its monitor.
+    let home = onto_screen(home);
+    // Parked by the size it has now: the frame it goes back to may be smaller.
+    let at = park_spot(now.unwrap_or(home));
+    set_position(&el, pid, at.x, at.y);
+    lock(&HIDDEN).insert(id, Parked { home, written: Instant::now(), sighted: None, reparks: 0 });
     notify(Event::Hide(id));
 }
 
@@ -417,26 +560,136 @@ pub(super) fn mostly_off_screen(r: Rect, mons: &[MonitorInfo]) -> bool {
     mons.iter().map(|m| on(&m.rect)).max().unwrap_or(0) * 2 < area(&r)
 }
 
-/// Moves a window lattice hid back where it was (or where it was placed since). One a previous
-/// run hid, which we know nothing about, comes back near the main monitor's top-left corner if
-/// it's still off-screen. A window on screen is left alone, as showing a visible window is a
-/// no-op on Windows.
+/// Moves a window lattice hid back where it was (or where it was placed since), and watches for
+/// it to get there (`tick`). One a previous run hid, which we know nothing about, comes back
+/// near the main monitor's top-left corner if it's still off-screen. A window on screen is left
+/// alone, as showing a visible window is a no-op on Windows.
 pub fn show(id: WindowId) {
     let saved = lock(&HIDDEN).remove(&id);
     let Some((el, pid)) = entry(id) else { return };
     match saved {
-        Some(r) => set_frame(&el, pid, r),
+        Some(p) => {
+            set_frame(&el, pid, p.home);
+            let now = Instant::now();
+            lock(&REVEALS).insert(id, Reveal { target: p.home, since: now, written: now, seen: None });
+        }
         None => {
             let mons = screens::cached();
             let Some(m) = mons.iter().find(|m| m.primary).or(mons.first()) else { return };
             if !frame_of(&el).is_some_and(|r| mostly_off_screen(r, &mons)) {
                 return;
             }
-            el.set_point("AXPosition", CGPoint { x: points(m.work.x) + 40.0, y: points(m.work.y) + 40.0 });
+            set_position(&el, pid, m.work.x + 40 * one_point(), m.work.y + 40 * one_point());
         }
     }
     notify(Event::Show(id));
 }
+
+/// Whether lattice has `id` parked.
+pub(super) fn is_parked(id: WindowId) -> bool {
+    lock(&HIDDEN).contains_key(&id)
+}
+
+/// Looks at parked windows that may have come back on screen: `seen` lists windows the window
+/// server has on screen (`on_screen`), with their frames; a parked window not in it is still
+/// parked. With `only`, just that window (its app said it moved).
+pub(super) fn heal_parked(seen: &[(WindowId, i32, Option<Rect>)], only: Option<WindowId>) {
+    let ids: Vec<WindowId> = match only {
+        Some(id) => vec![id],
+        None => lock(&HIDDEN).keys().copied().collect(),
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let mons = screens::cached();
+    let work: Vec<Rect> = mons.iter().map(|m| m.work).collect();
+    let front = apps::frontmost();
+    let now = Instant::now();
+    for id in ids {
+        let Some((el, pid)) = entry(id) else { continue };
+        let server = match only {
+            Some(_) => server_frame(id),
+            None => seen.iter().find(|s| s.0 == id).and_then(|s| s.2),
+        };
+        let mut hidden = lock(&HIDDEN);
+        let Some(p) = hidden.get_mut(&id) else { continue };
+        // Only the cheap window-server answer is needed to tell a window is still parked.
+        let ax = || frame_of(&el);
+        let ax = if server.is_some_and(|s| park::shows_on(s, &work, one_point())) { ax() } else { None };
+        let in_front = front == Some(pid) || apps::recently_activated(pid);
+        match park::drift(p, server, ax, in_front, now, park::Screens { displays: &work, inset: one_point(), tol: tolerance() }) {
+            Drift::Stay => {}
+            Drift::Repark => {
+                let from = server.unwrap_or(p.home);
+                let at = park_spot(from);
+                log::info!("{id:#x} came back on screen at {from:?} while parked; parking it again");
+                p.written = now;
+                p.reparks += 1;
+                drop(hidden);
+                set_position(&el, pid, at.x, at.y);
+            }
+            Drift::Summoned => {
+                log::info!("{id:#x} brought back on screen by its app, which is in front");
+                hidden.remove(&id);
+                drop(hidden);
+                notify(Event::Show(id));
+            }
+            Drift::GiveUp => {
+                log::warn!("{id:#x} won't stay parked after {} tries; leaving it where its app put it", park::REPARK_LIMIT);
+                hidden.remove(&id);
+                drop(hidden);
+                notify(Event::Reappeared(id));
+            }
+        }
+    }
+}
+
+/// Timed work for the run loop: moves that haven't arrived are written again, apps lattice is
+/// done moving get AXEnhancedUserInterface back. Returns when it next has something to do.
+pub(super) fn tick() -> Option<Instant> {
+    let now = Instant::now();
+    let pending: Vec<(WindowId, Reveal)> = lock(&REVEALS).iter().map(|(id, r)| (*id, *r)).collect();
+    let mut next: Option<Instant> = None;
+    for (id, mut r) in pending {
+        let step = park::reveal(&mut r, server_frame(id), now, tolerance());
+        if let Some(x) = lock(&REVEALS).get_mut(&id) {
+            *x = r;
+        }
+        match step {
+            RevealStep::Arrived => {
+                lock(&REVEALS).remove(&id);
+            }
+            RevealStep::Failed => {
+                lock(&REVEALS).remove(&id);
+                log::warn!("{id:#x} didn't arrive at {:?} when shown (window server has it at {:?})", r.target, server_frame(id));
+            }
+            RevealStep::Rewrite => {
+                if let Some((el, pid)) = entry(id) {
+                    set_frame(&el, pid, r.target);
+                }
+                next = Some(now + REVEAL_POLL);
+            }
+            RevealStep::Wait => next = Some(now + REVEAL_POLL),
+        }
+    }
+    // Parked windows seen on screen once: look again when they've had time to come to rest.
+    let sighted: Vec<(WindowId, Instant)> = lock(&HIDDEN).iter().filter_map(|(id, p)| p.sighted.map(|(_, t)| (*id, t + park::STABLE))).collect();
+    for (id, due) in sighted {
+        if due <= now {
+            heal_parked(&[], Some(id));
+        } else {
+            next = Some(next.map_or(due, |n| n.min(due)));
+        }
+    }
+    let enhanced = restore_enhanced(now, false);
+    match (next, enhanced) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// How often a window being shown is checked on until it arrives.
+const REVEAL_POLL: Duration = Duration::from_millis(5);
 
 /// Presses the window's close button (the app may ask to save first).
 pub fn close(id: WindowId) {
@@ -550,21 +803,6 @@ mod tests {
     }
 
     #[test]
-    fn hides_in_the_bottom_right_corner() {
-        let mons = [mon(1, Rect::new(0, 0, 1440, 900))];
-        assert_eq!(hiding_spot(Rect::new(100, 100, 800, 600), &mons), (1439, 899));
-    }
-
-    #[test]
-    fn hides_left_when_a_monitor_is_to_the_right() {
-        let mons = [mon(1, Rect::new(0, 0, 1440, 900)), mon(2, Rect::new(1440, 0, 1920, 1080))];
-        // On the left monitor, the bottom-right corner would put it on the right one.
-        assert_eq!(hiding_spot(Rect::new(100, 100, 800, 600), &mons), (-799, 899));
-        // On the right one, its own bottom-right corner is clear.
-        assert_eq!(hiding_spot(Rect::new(1500, 100, 800, 600), &mons), (3359, 1079));
-    }
-
-    #[test]
     fn off_screen_means_less_than_half_on_a_monitor() {
         let mons = [mon(1, Rect::new(0, 0, 1440, 900)), mon(2, Rect::new(1440, 0, 1920, 1080))];
         assert!(!mostly_off_screen(Rect::new(100, 100, 800, 600), &mons));
@@ -576,8 +814,4 @@ mod tests {
         assert!(mostly_off_screen(Rect::new(0, 0, 10, 10), &[]));
     }
 
-    #[test]
-    fn without_monitors_it_stays() {
-        assert_eq!(hiding_spot(Rect::new(10, 20, 30, 40), &[]), (10, 20));
-    }
 }

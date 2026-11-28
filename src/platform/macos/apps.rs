@@ -2,6 +2,9 @@
 //! main run loop, which Rune runs). Each call drains its own autorelease pool: the WM thread
 //! has none, and would otherwise keep every object AppKit autoreleases for it.
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 
@@ -34,6 +37,20 @@ pub fn running() -> Vec<App> {
 
 pub fn by_pid(pid: i32) -> Option<App> {
     autoreleasepool(|_| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|a| from(&a)))
+}
+
+/// The last app that told lattice (through Accessibility) it came to the front, and when.
+static ACTIVATED: Mutex<Option<(i32, Instant)>> = Mutex::new(None);
+
+/// An app said it came to the front (AXApplicationActivated). WM thread.
+pub fn note_activated(pid: i32) {
+    *ACTIVATED.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, Instant::now()));
+}
+
+/// Whether `pid` came to the front in the last second: `frontmost` catches up with that late
+/// (AppKit updates it on the main thread).
+pub fn recently_activated(pid: i32) -> bool {
+    ACTIVATED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(p, t)| p == pid && t.elapsed() < Duration::from_secs(1))
 }
 
 /// The app in front (whose menu bar shows).

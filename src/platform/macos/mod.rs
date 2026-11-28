@@ -18,6 +18,7 @@ pub mod hooks;
 pub mod icon;
 pub mod ipc;
 mod keys;
+mod park;
 pub mod paths;
 pub mod process;
 mod screens;
