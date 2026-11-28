@@ -216,7 +216,6 @@ unsafe extern "C" {
     pub static kCGWindowBounds: CFStringRef;
 
     pub fn CGWindowListCopyWindowInfo(option: u32, relative_to: CGWindowID) -> CFArrayRef;
-    pub fn CGWindowListCreateDescriptionFromArray(ids: CFArrayRef) -> CFArrayRef;
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
 
     pub fn CGMainDisplayID() -> CGDirectDisplayID;

@@ -13,7 +13,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, Once};
 
 use super::apps;
 use super::ax::{self, Element};
-use super::cf::{self, Cf};
+use super::cf::Cf;
 use super::ffi::*;
 use super::screens;
 use crate::layout::Rect;
@@ -88,13 +88,12 @@ pub(super) fn scan_app(pid: i32) -> Vec<WindowId> {
     app.elements("AXWindows").into_iter().filter_map(|el| register(el, pid)).collect()
 }
 
-/// The owner of any window on screen (or off it), from the window server.
+/// The owner of any window on screen (or off it), from the window server. Only for windows not
+/// seen yet (one a previous run hid, say): it lists every window.
 fn owner_pid(id: WindowId) -> Option<i32> {
-    let n = cf::number(id as i64);
-    let ids = cf::array(&[&n]);
-    let info = Cf::owned(unsafe { CGWindowListCreateDescriptionFromArray(ids.ptr()) })?;
-    let first = info.array().into_iter().next()?;
-    first.get(unsafe { kCGWindowOwnerPID }).and_then(|p| p.i64()).map(|p| p as i32)
+    let list = Cf::owned(unsafe { CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID) })?;
+    let w = list.array().into_iter().find(|w| w.get(unsafe { kCGWindowNumber }).and_then(|n| n.i64()) == Some(id as i64))?;
+    w.get(unsafe { kCGWindowOwnerPID }).and_then(|p| p.i64()).map(|p| p as i32)
 }
 
 /// A window's element and pid: from the registry, else by asking its app.
@@ -138,13 +137,18 @@ fn app_hidden(pid: i32) -> bool {
     Element::app(pid).and_then(|a| a.bool("AXHidden")).unwrap_or(false)
 }
 
-/// Not moved off-screen by lattice, and its app isn't hidden (Cmd+H). Minimized windows count
-/// as visible, as on Windows.
+/// On screen: not moved off it (by this lattice, or by one that crashed), and its app isn't
+/// hidden (Cmd+H). Minimized windows count as visible, as on Windows.
 pub fn is_visible(id: WindowId) -> bool {
     if lock(&HIDDEN).contains_key(&id) {
         return false;
     }
-    entry(id).is_some_and(|(_, pid)| !app_hidden(pid))
+    let Some((el, pid)) = entry(id) else { return false };
+    if app_hidden(pid) {
+        return false;
+    }
+    let minimized = el.bool("AXMinimized") == Some(true);
+    minimized || !frame_of(&el).is_some_and(|r| mostly_off_screen(r, &screens::cached()))
 }
 
 pub fn is_minimized(id: WindowId) -> bool {
