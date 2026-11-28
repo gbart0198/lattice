@@ -183,6 +183,18 @@ fn image(strip: &Strip) -> Option<*mut c_void> {
     }
 }
 
-pub fn preview(_cfg: config::Border) {
-    super::unsupported("--border-preview");
+/// `--border-preview`: the border around a sample rectangle in the middle of the primary
+/// monitor, until the process is ended.
+pub fn preview(cfg: config::Border) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = super::start_alone(mtm);
+    let monitors = screens::monitors();
+    let Some(m) = monitors.iter().find(|m| m.primary).or(monitors.first()) else { return };
+    let (w, h) = (m.work.w * 3 / 5, m.work.h * 3 / 5);
+    let frame = Rect::new(m.work.x + (m.work.w - w) / 2, m.work.y + (m.work.h - h) / 2, w, h);
+    let Some(mut border) = Border::new(config::Border { enabled: true, ..cfg }) else { return };
+    // Queued for the main thread, which the event loop below runs.
+    border.set(Some((frame, m.scale)));
+    app.run();
+    drop(border);
 }
