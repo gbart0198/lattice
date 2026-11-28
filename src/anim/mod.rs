@@ -29,6 +29,8 @@ use crate::config::AnimStyle;
 use crate::layout::Rect;
 use crate::platform::{self, WindowId, win::Faded};
 
+pub mod demo;
+
 /// What a window is doing, which picks its timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

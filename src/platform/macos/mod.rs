@@ -42,6 +42,16 @@ pub(crate) fn unsupported(what: &'static str) {
     }
 }
 
+/// AppKit for a dev preview that runs alone, without Rune: an accessory app (no Dock icon, no
+/// menu bar, never takes the focus). Make its windows, then `run()` it: its event loop also
+/// drains `main_async`'s queue.
+pub(crate) fn start_alone(mtm: MainThreadMarker) -> objc2::rc::Retained<objc2_app_kit::NSApplication> {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app
+}
+
 /// Runs `f` on the main thread, where AppKit wants to be called, and returns what it did:
 /// directly when this is the main thread, else through the main dispatch queue (which Rune's
 /// event loop drains). None if the main thread didn't get to it within `timeout`; it may

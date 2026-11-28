@@ -392,6 +392,14 @@ pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
+/// The HWND behind a Rune window's raw handle; 0 if it isn't a Win32 one.
+pub fn window_id(raw: rune::raw_window_handle::RawWindowHandle) -> isize {
+    match raw {
+        rune::raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
 /// Whether `hwnd` is the foreground window.
 pub fn is_foreground(hwnd: isize) -> bool {
     unsafe { GetForegroundWindow().0 as isize == hwnd }

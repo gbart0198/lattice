@@ -24,7 +24,9 @@ pub fn run(opts: Options, cycles: usize, gap: Duration, settle: Duration) {
         drive(cycles, gap, settle);
         std::process::exit(0);
     });
-    rune::run_windows(move |_| vec![window]);
+    // As lattice runs it (main.rs). On macOS, a regular app's event loop never showed the
+    // launcher's non-activating panel here.
+    rune::run_windows_with(rune::RunOptions { accessory: true }, move |_| vec![window]);
 }
 
 struct Cycle {
