@@ -89,11 +89,15 @@ struct AppWatch {
     observer: Cf,
     /// Windows whose own notifications are on.
     windows: HashSet<WindowId>,
+    /// Every window of the app lattice has heard of (announced, or found at startup).
+    seen: HashSet<WindowId>,
 }
 
 #[derive(Default)]
 struct Watch {
     apps: HashMap<i32, AppWatch>,
+    /// On-screen windows the app's accessibility doesn't list (yet): how many scans asked.
+    unlisted: HashMap<WindowId, u8>,
     last_scan: Option<Instant>,
     /// The window being dragged, while the left button is down.
     dragging: Option<WindowId>,
@@ -112,7 +116,13 @@ extern "C" fn on_ax(_obs: AXObserverRef, element: AXUIElementRef, note: CFString
         "AXWindowCreated" => {
             let pid = tag as i32;
             if let Some(id) = Element::borrowed(element).and_then(|el| win::register(el, pid)) {
-                WATCH.with(|w| watch_windows(&mut w.borrow_mut(), pid));
+                WATCH.with(|w| {
+                    let mut w = w.borrow_mut();
+                    watch_windows(&mut w, pid);
+                    if let Some(a) = w.apps.get_mut(&pid) {
+                        a.seen.insert(id);
+                    }
+                });
                 push(Event::Show(id));
             }
         }
@@ -128,7 +138,12 @@ extern "C" fn on_ax(_obs: AXObserverRef, element: AXUIElementRef, note: CFString
         "AXApplicationHidden" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Hide(id))),
         "AXApplicationShown" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Show(id))),
         "AXUIElementDestroyed" => {
-            WATCH.with(|w| w.borrow_mut().apps.values_mut().for_each(|a| _ = a.windows.remove(&tag)));
+            WATCH.with(|w| {
+                w.borrow_mut().apps.values_mut().for_each(|a| {
+                    a.windows.remove(&tag);
+                    a.seen.remove(&tag);
+                })
+            });
             win::forget(tag);
             push(Event::Destroy(tag));
         }
@@ -166,7 +181,7 @@ fn watch_app(w: &mut Watch, pid: i32) -> bool {
         return false;
     }
     unsafe { CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs.ptr()), kCFRunLoopDefaultMode) };
-    w.apps.insert(pid, AppWatch { observer: obs, windows: HashSet::new() });
+    w.apps.insert(pid, AppWatch { observer: obs, windows: HashSet::new(), seen: HashSet::new() });
     true
 }
 
@@ -186,9 +201,15 @@ fn watch_windows(w: &mut Watch, pid: i32) {
     }
 }
 
-/// Compares the running apps with the watched ones. With `announce`, the windows of a new app
-/// are reported as shown (it may have opened them before it could be watched), and those of an
-/// app that quit as destroyed.
+/// Compares the running apps with the watched ones, and the windows on screen with the ones
+/// lattice has heard of. With `announce`, windows not heard of are reported as shown, and
+/// those of an app that quit as destroyed. Notifications alone miss windows: an app may open
+/// them before it can be watched, answer its first questions late (Chromium and Firefox turn
+/// their accessibility on lazily), or bring them in from another Space.
+///
+/// Cheap enough to run every second (a couple of milliseconds): the window server is asked
+/// once, and an app only when it shows a window lattice hasn't heard of, so a hung app (each
+/// question can wait half a second for it) only costs time while it has one.
 fn scan(w: &mut Watch, announce: bool) {
     w.last_scan = Some(Instant::now());
     let me = win::own_pid() as i32;
@@ -202,22 +223,52 @@ fn scan(w: &mut Watch, announce: bool) {
             }
         }
     }
+    let mut ask: HashSet<i32> = HashSet::new();
     for &pid in &running {
-        if w.apps.contains_key(&pid) || !watch_app(w, pid) {
-            continue;
+        if !w.apps.contains_key(&pid) && watch_app(w, pid) {
+            ask.insert(pid);
         }
+    }
+    // Windows on screen that no app has told us about.
+    let mut unknown: HashMap<i32, Vec<WindowId>> = HashMap::new();
+    for (id, pid) in win::on_screen() {
+        if w.apps.get(&pid).is_some_and(|a| !a.seen.contains(&id)) {
+            unknown.entry(pid).or_default().push(id);
+            ask.insert(pid);
+        }
+    }
+    for pid in ask {
         let ids = win::scan_app(pid);
         watch_windows(w, pid);
+        let Some(a) = w.apps.get_mut(&pid) else { continue };
+        let unheard: Vec<WindowId> = ids.into_iter().filter(|id| a.seen.insert(*id)).collect();
+        // One the app doesn't list (a window it draws without accessibility): give up after a
+        // few tries, rather than asking about it every second.
+        for id in unknown.remove(&pid).unwrap_or_default() {
+            if !a.seen.contains(&id) {
+                let n = w.unlisted.entry(id).or_insert(0);
+                *n += 1;
+                if *n >= UNLISTED_TRIES {
+                    a.seen.insert(id);
+                    w.unlisted.remove(&id);
+                }
+            } else {
+                w.unlisted.remove(&id);
+            }
+        }
         if announce {
-            ids.into_iter().for_each(|id| push(Event::Show(id)));
+            unheard.iter().for_each(|&id| push(Event::Show(id)));
         }
         // An app that just started was activated before it could be watched, and at startup
         // nothing has been activated yet: report the front window, or focus stays unknown.
-        if apps::frontmost() == Some(pid) {
+        if !unheard.is_empty() && apps::frontmost() == Some(pid) {
             report_focused(pid);
         }
     }
 }
+
+/// How many scans ask an app about an on-screen window it doesn't list before giving up.
+const UNLISTED_TRIES: u8 = 5;
 
 fn report_focused(pid: i32) {
     let focused = Element::app(pid).and_then(|a| a.element("AXFocusedWindow")).and_then(win::window_of);
@@ -361,15 +412,20 @@ pub fn uninstall(_: Sources) {
 /// work) until it's woken, then hands over what other threads posted. Never ends the loop by
 /// itself: `Wm::quit` does.
 pub fn wait() -> bool {
-    while !WOKEN.swap(false, Ordering::SeqCst) {
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, SCAN.as_secs_f64() / 2.0, 1) };
+    let scan_due = || {
         WATCH.with(|w| {
             let mut w = w.borrow_mut();
             if w.last_scan.is_none_or(|t| t.elapsed() >= SCAN) {
                 scan(&mut w, true);
             }
-        });
+        })
+    };
+    while !WOKEN.swap(false, Ordering::SeqCst) {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, SCAN.as_secs_f64() / 2.0, 1) };
+        scan_due();
     }
+    // Also when woken: a WM thread kept busy (a held key, a running animation) still scans.
+    scan_due();
     let items = std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for item in items {
         match item {

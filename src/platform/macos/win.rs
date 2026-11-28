@@ -90,6 +90,19 @@ pub(super) fn scan_app(pid: i32) -> Vec<WindowId> {
     app.elements("AXWindows").into_iter().filter_map(|el| register(el, pid)).collect()
 }
 
+/// The normal-level windows on screen now, with their owners' pids: one question to the window
+/// server, which answers even when an app is hung.
+pub(super) fn on_screen() -> Vec<(WindowId, i32)> {
+    let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let Some(list) = Cf::owned(unsafe { CGWindowListCopyWindowInfo(opts, kCGNullWindowID) }) else { return Vec::new() };
+    let num = |w: &Cf, key| w.get(key).and_then(|n| n.i64());
+    list.array()
+        .iter()
+        .filter(|w| num(w, unsafe { kCGWindowLayer }) == Some(0))
+        .filter_map(|w| Some((num(w, unsafe { kCGWindowNumber })? as WindowId, num(w, unsafe { kCGWindowOwnerPID })? as i32)))
+        .collect()
+}
+
 /// The owner of any window on screen (or off it), from the window server. Only for windows not
 /// seen yet (one a previous run hid, say): it lists every window.
 fn owner_pid(id: WindowId) -> Option<i32> {
