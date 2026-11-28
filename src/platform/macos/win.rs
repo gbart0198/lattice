@@ -7,6 +7,8 @@
 //! way Windows hides one (macOS has no such thing for another app's window): it's moved
 //! off-screen into a corner of its monitor (as AeroSpace does), and moved back when shown.
 //! Where it was is kept here; `hidden.txt` still lists it, so a crash brings it back.
+//!
+//! Rects here are pixels, as everywhere in lattice; `screens` says how they map to points.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, Once};
@@ -15,7 +17,7 @@ use super::apps;
 use super::ax::{self, Element};
 use super::cf::Cf;
 use super::ffi::*;
-use super::screens;
+use super::screens::{self, points};
 use crate::layout::Rect;
 use crate::wm::Event;
 pub use crate::platform::{Candidate, MonitorInfo, WindowId};
@@ -144,6 +146,10 @@ pub fn is_visible(id: WindowId) -> bool {
         return false;
     }
     let Some((el, pid)) = entry(id) else { return false };
+    // Out of sight only for an animation: still on screen as far as lattice is concerned.
+    if faded_at(id).is_some() {
+        return true;
+    }
     if app_hidden(pid) {
         return false;
     }
@@ -168,30 +174,12 @@ pub fn title(id: WindowId) -> String {
     el(id).and_then(|el| el.string("AXTitle")).unwrap_or_default()
 }
 
-/// The window's AX subrole ("AXStandardWindow", "AXDialog", ...): what rules match as `class`.
-pub fn class(id: WindowId) -> String {
-    el(id).and_then(|el| el.string("AXSubrole")).unwrap_or_default()
-}
-
 pub fn pid(id: WindowId) -> u32 {
     entry(id).map_or(0, |(_, pid)| pid as u32)
 }
 
-/// The app's executable name, e.g. "Safari".
-pub fn exe_name(id: WindowId) -> String {
-    entry(id).and_then(|(_, pid)| apps::by_pid(pid)).map(|a| a.exe).unwrap_or_default()
-}
-
 pub fn exe_path(id: WindowId) -> String {
     entry(id).and_then(|(_, pid)| apps::by_pid(pid)).map(|a| a.path).unwrap_or_default()
-}
-
-pub fn owner(_: WindowId) -> Option<WindowId> {
-    None
-}
-
-pub fn is_top_level(id: WindowId) -> bool {
-    entry(id).is_some()
 }
 
 /// Returns `Some` for real app windows: standard windows (not dialogs, sheets, panels or
@@ -234,17 +222,16 @@ fn frame_of(el: &Element) -> Option<Rect> {
     Some(screens::rect_of(p.x, p.y, s.width, s.height))
 }
 
-/// macOS windows have no invisible borders: the frame is the window.
-pub fn window_rect(id: WindowId) -> Option<Rect> {
-    frame_rect(id)
-}
-
 /// Where the window is, or, for one lattice moved off-screen, where it will be shown again.
 pub fn frame_rect(id: WindowId) -> Option<Rect> {
     if let Some(r) = lock(&HIDDEN).get(&id) {
         return Some(*r);
     }
-    frame_of(&el(id)?)
+    let now = frame_of(&el(id)?)?;
+    match faded_at(id) {
+        Some(r) if mostly_off_screen(now, &screens::cached()) => Some(r),
+        _ => Some(now),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -260,9 +247,9 @@ fn set_frame(el: &Element, pid: i32, r: Rect) {
     if enhanced && let Some(a) = &app {
         a.set_bool("AXEnhancedUserInterface", false);
     }
-    let size = CGSize { width: r.w as f64, height: r.h as f64 };
+    let size = CGSize { width: points(r.w), height: points(r.h) };
     el.set_size("AXSize", size);
-    el.set_point("AXPosition", CGPoint { x: r.x as f64, y: r.y as f64 });
+    el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
     el.set_size("AXSize", size);
     if enhanced && let Some(a) = &app {
         a.set_bool("AXEnhancedUserInterface", true);
@@ -282,36 +269,65 @@ pub fn place(id: WindowId, target: Rect) {
     set_frame(&el, pid, target);
 }
 
-/// `place` that never shows a window: one lattice hid gets `target` when it's shown again; a
-/// minimized one stays in the Dock.
-pub fn place_quiet(id: WindowId, target: Rect) {
-    if let Some(r) = lock(&HIDDEN).get_mut(&id) {
-        *r = target;
-        return;
-    }
-    let Some((el, pid)) = entry(id) else { return };
-    set_frame(&el, pid, target);
-}
-
-/// A window made invisible for an animation. Nothing is ever faded on macOS yet.
+/// A window put out of sight for an animation, and where it was. macOS has no way to make
+/// another app's window transparent, so "fading" moves it into its hiding spot (as `hide`
+/// does, without hiding it) while a snapshot of it glides on lattice's overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Faded {}
+pub struct Faded {
+    pub at: Option<Rect>,
+}
 
 impl Faded {
+    /// As `faded.txt` keeps it: "x y w h", or "-".
     pub fn encode(&self) -> String {
-        "-".into()
+        self.at.map_or("-".into(), |r| format!("{} {} {} {}", r.x, r.y, r.w, r.h))
     }
 
-    pub fn decode<'a>(_: impl Iterator<Item = &'a str>) -> Option<Faded> {
-        None
+    pub fn decode<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<Faded> {
+        let first = fields.next()?;
+        if first == "-" {
+            return Some(Faded { at: None });
+        }
+        let mut n = std::iter::once(first).chain(fields).map(|f| f.parse::<i32>().ok());
+        Some(Faded { at: Some(Rect::new(n.next()??, n.next()??, n.next()??, n.next()??)) })
     }
 }
 
-pub fn fade(_: WindowId) -> Option<Faded> {
-    None
+/// Windows out of sight for an animation: where each one really is.
+static FADED: Mutex<Option<HashMap<WindowId, Rect>>> = Mutex::new(None);
+
+fn faded_at(id: WindowId) -> Option<Rect> {
+    lock(&FADED).as_ref()?.get(&id).copied()
 }
 
-pub fn unfade(_: WindowId, _: Faded) {}
+/// Moves a window out of sight for an animation (see `Faded`). None for a hidden window.
+pub fn fade(id: WindowId) -> Option<Faded> {
+    if lock(&HIDDEN).contains_key(&id) {
+        return None;
+    }
+    if let Some(r) = faded_at(id) {
+        return Some(Faded { at: Some(r) });
+    }
+    let el = el(id)?;
+    let r = frame_of(&el)?;
+    lock(&FADED).get_or_insert_with(HashMap::new).insert(id, r);
+    let (x, y) = hiding_spot(r, &screens::cached());
+    el.set_point("AXPosition", CGPoint { x: points(x), y: points(y) });
+    Some(Faded { at: Some(r) })
+}
+
+/// Undoes `fade`: puts the window back where it was, unless it was placed somewhere since
+/// (a move lands it on its new tile) or hidden.
+pub fn unfade(id: WindowId, f: Faded) {
+    let saved = lock(&FADED).as_mut().and_then(|m| m.remove(&id)).or(f.at);
+    if lock(&HIDDEN).contains_key(&id) {
+        return;
+    }
+    let (Some(r), Some(el)) = (saved, el(id)) else { return };
+    if frame_of(&el).is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
+        el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
+    }
+}
 
 /// Brings a window to the front of its app's windows, without activating the app.
 pub fn raise(id: WindowId) {
@@ -368,10 +384,12 @@ pub fn hide(id: WindowId) {
     if lock(&HIDDEN).contains_key(&id) {
         return;
     }
-    let Some(r) = frame_of(&el) else { return };
+    // A window that slid away is already out of sight; it was where `fade` found it.
+    let faded = lock(&FADED).as_mut().and_then(|m| m.remove(&id));
+    let Some(r) = faded.or_else(|| frame_of(&el)) else { return };
     lock(&HIDDEN).insert(id, r);
     let (x, y) = hiding_spot(r, &screens::cached());
-    el.set_point("AXPosition", CGPoint { x: x as f64, y: y as f64 });
+    el.set_point("AXPosition", CGPoint { x: points(x), y: points(y) });
     notify(Event::Hide(id));
 }
 
@@ -401,7 +419,7 @@ pub fn show(id: WindowId) {
             if !frame_of(&el).is_some_and(|r| mostly_off_screen(r, &mons)) {
                 return;
             }
-            el.set_point("AXPosition", CGPoint { x: (m.work.x + 40) as f64, y: (m.work.y + 40) as f64 });
+            el.set_point("AXPosition", CGPoint { x: points(m.work.x) + 40.0, y: points(m.work.y) + 40.0 });
         }
     }
     notify(Event::Show(id));
@@ -415,10 +433,23 @@ pub fn close(id: WindowId) {
 }
 
 /// The focused window of the app in front; 0 when there is none.
+/// The focused window of the frontmost app. (The system-wide element's AXFocusedApplication
+/// isn't used: it lags behind, or names nothing, after a non-activating panel had the keys.)
 pub fn foreground() -> WindowId {
-    let Some(app) = Element::system_wide().and_then(|s| s.element("AXFocusedApplication")) else { return 0 };
-    let Some(pid) = app.pid() else { return 0 };
-    app.element("AXFocusedWindow").and_then(|w| register(w, pid)).unwrap_or(0)
+    let Some(pid) = apps::frontmost() else { return 0 };
+    Element::app(pid).and_then(|a| a.element("AXFocusedWindow")).and_then(window_of).and_then(|w| register(w, pid)).unwrap_or(0)
+}
+
+/// The window an element is in: itself for a window, the window a sheet hangs from (an app
+/// reports its sheet as the focused window while one is open).
+pub(super) fn window_of(mut el: Element) -> Option<Element> {
+    for _ in 0..8 {
+        if el.string("AXRole").as_deref() == Some("AXWindow") {
+            return Some(el);
+        }
+        el = el.element("AXParent")?;
+    }
+    None
 }
 
 /// Whether `id` is in native full screen (its own Space, over the whole monitor).
@@ -470,12 +501,13 @@ pub fn focus_desktop() {
 pub fn cursor_pos() -> (i32, i32) {
     let Some(ev) = Cf::owned(unsafe { CGEventCreate(std::ptr::null()) }) else { return (0, 0) };
     let p = unsafe { CGEventGetLocation(ev.ptr()) };
-    (p.x.round() as i32, p.y.round() as i32)
+    let s = screens::scale();
+    ((p.x * s).round() as i32, (p.y * s).round() as i32)
 }
 
 pub fn set_cursor(x: i32, y: i32) {
     unsafe {
-        CGWarpMouseCursorPosition(CGPoint { x: x as f64, y: y as f64 });
+        CGWarpMouseCursorPosition(CGPoint { x: points(x), y: points(y) });
         // Warping detaches the cursor from the mouse for a moment unless it's reattached.
         CGAssociateMouseAndMouseCursorPosition(1);
     }

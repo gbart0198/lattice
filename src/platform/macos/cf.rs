@@ -120,6 +120,7 @@ pub fn to_string(s: CFStringRef) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub fn number(n: i64) -> Cf {
     let p = unsafe { CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &n as *const i64 as *const c_void) };
     Cf::owned(p).expect("CFNumberCreate")
@@ -131,6 +132,7 @@ pub fn boolean(b: bool) -> Cf {
 }
 
 /// A CFArray holding `items`.
+#[cfg(test)]
 pub fn array(items: &[&Cf]) -> Cf {
     let ptrs: Vec<CFTypeRef> = items.iter().map(|c| c.ptr()).collect();
     let p = unsafe { CFArrayCreate(kCFAllocatorDefault, ptrs.as_ptr(), ptrs.len() as CFIndex, &kCFTypeArrayCallBacks) };

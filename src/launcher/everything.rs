@@ -17,6 +17,7 @@ pub struct Item {
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end builds the other variants
 pub enum Error {
     /// Everything isn't running (or its IPC window isn't up yet).
     NotRunning,

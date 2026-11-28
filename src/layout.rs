@@ -29,6 +29,7 @@ impl Rect {
         px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
     }
     /// Whether this rect reaches every edge of `other` (a fullscreen window over its monitor).
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end uses it
     pub fn covers(&self, other: &Rect) -> bool {
         self.x <= other.x && self.y <= other.y && self.right() >= other.right() && self.bottom() >= other.bottom()
     }

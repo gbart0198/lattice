@@ -372,6 +372,11 @@ pub fn run(bar_cfg: config::Bar) {
 
 /// The bar's window, for a Rune event loop shared with other windows (the launcher). None when
 /// the bar is turned off or there's no monitor. Closing it quits that loop.
+/// NSStatusWindowLevel.
+const MAC_STATUS_LEVEL: isize = 25;
+/// NSWindowCollectionBehavior: CanJoinAllSpaces | Stationary | IgnoresCycle.
+const MAC_ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
+
 pub fn window(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
     if !bar_cfg.enabled {
         return None;
@@ -420,6 +425,9 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     })
     .window_options(options)
     .windows_window(WindowsWindowOptions::default().tool_window(true).no_activate(true))
+    // macOS: above normal windows like the menu bar's status items, on every Space, and left
+    // out of Cmd+` cycling.
+    .macos_window(rune::MacWindowOptions::default().level(MAC_STATUS_LEVEL).collection_behavior(MAC_ON_EVERY_SPACE).shadow(false))
     .open_inactive()
     // Closing the bar quits lattice, and Rune may end the process right after, or on
     // logoff/shutdown: put every window lattice hid back on screen first.

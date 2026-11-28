@@ -157,16 +157,20 @@ installer or app bundle yet. Build it with `cargo build --release` and run
   first start macOS asks you to allow it in System Settings → Privacy & Security →
   Accessibility (for the binary, or for the terminal you start it from). Start lattice again
   afterwards.
-- **Modifiers** map by position on the keyboard: `super` is **Option** (where the Windows key
-  sits on a PC keyboard) and `alt` is **Command**. Ctrl and Shift are themselves. Option+arrows
-  move by word in text fields, so you may want to rebind `focus` if you rely on that.
+- **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
+  The default binds take Command+1…9, Command+Space and the rest from apps (and Spotlight) while
+  lattice runs. Rebind them in the config if you'd rather keep those.
 - **Workspaces** are lattice's own, not macOS Spaces (which apps can't drive). A window on a
   hidden workspace is moved off-screen into a corner of its monitor, and moved back when you
   switch to it. If lattice is killed, its next start brings those windows back.
 - **Files**: the config is `~/.config/lattice/config.toml` (or `$XDG_CONFIG_HOME/lattice`), with
   the log beside it.
-- **Not there yet**: the focus border, animations, app icons in the bar and launcher, command
-  mode's system commands, an app bundle and updates. Only windows on the current Space are
+- **Animations** need the Screen Recording permission as well (they glide snapshots of the
+  windows). Without it, windows move instantly. While a window glides, the real one waits
+  out of sight in a corner, and a window that redraws mid-glide shows its new content only
+  when it lands.
+- **Not there yet**: command mode's system commands, `--border-preview` and
+  `--animation-preview`, an app bundle and updates. Only windows on the current Space are
   managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration

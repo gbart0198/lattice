@@ -22,10 +22,6 @@ impl Element {
         Some(el)
     }
 
-    pub fn system_wide() -> Option<Element> {
-        Cf::owned(unsafe { AXUIElementCreateSystemWide() }).map(Element)
-    }
-
     /// An element a callback handed us (not ours: retained).
     pub fn borrowed(p: AXUIElementRef) -> Option<Element> {
         Cf::retained(p).map(Element)
@@ -109,11 +105,6 @@ impl Element {
 
     pub fn perform(&self, action: &str) -> AXError {
         unsafe { AXUIElementPerformAction(self.ptr(), cf::string(action).ptr()) }
-    }
-
-    pub fn pid(&self) -> Option<i32> {
-        let mut pid = 0;
-        (unsafe { AXUIElementGetPid(self.ptr(), &mut pid) } == kAXErrorSuccess).then_some(pid)
     }
 
     /// The CGWindowID of a window element.

@@ -49,17 +49,20 @@ pub(crate) fn on_main<T: Send + 'static>(f: impl FnOnce(MainThreadMarker) -> T +
     if let Some(mtm) = MainThreadMarker::new() {
         return Some(f(mtm));
     }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    main_async(move |mtm| _ = tx.send(f(mtm)));
+    rx.recv_timeout(timeout).ok()
+}
+
+/// Queues `f` to run on the main thread, in order with everything else queued there, and
+/// returns at once.
+pub(crate) fn main_async(f: impl FnOnce(MainThreadMarker) + Send + 'static) {
     type Job = Box<dyn FnOnce() + Send>;
     extern "C" fn run(ctx: *mut c_void) {
         let job = unsafe { Box::from_raw(ctx as *mut Job) };
         job();
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let job: Job = Box::new(move || {
-        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-        let _ = tx.send(f(mtm));
-    });
+    let job: Job = Box::new(move || f(MainThreadMarker::new().expect("the main queue runs on the main thread")));
     let ctx = Box::into_raw(Box::new(job)) as *mut c_void;
     unsafe { ffi::dispatch_async_f(&ffi::_dispatch_main_q, ctx, run) };
-    rx.recv_timeout(timeout).ok()
 }

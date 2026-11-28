@@ -26,7 +26,9 @@ pub enum Event {
     Show(WindowId),
     Hide(WindowId),
     Destroy(WindowId),
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end reports these
     Cloaked(WindowId),
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end reports these
     Uncloaked(WindowId),
     Foreground(WindowId),
     MinimizeStart(WindowId),

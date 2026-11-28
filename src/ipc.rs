@@ -261,6 +261,7 @@ pub struct Request {
 /// What the transport does with a message.
 pub enum Received {
     /// Not ours: let the OS have it.
+    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end gets messages that aren't ours
     NotOurs,
     /// Answered already (bad requests, subscriptions).
     Handled,

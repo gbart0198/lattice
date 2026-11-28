@@ -2,9 +2,9 @@
 //! Windows virtual-key codes the keymap is built from (`config.rs` `key_vk`), and the
 //! modifier flags as lattice's.
 //!
-//! The modifiers map by position, the way a PC keyboard's line up with a Mac's: the Windows
-//! key sits where Option is, and Alt where Command is. So `super` is Option and `alt` is
-//! Command; Ctrl and Shift are themselves.
+//! `super` is Command, the Mac's main modifier, so the default binds (super+1 for workspace 1)
+//! are Command+1. They take those keys from apps (Command+1 in a browser, Command+Space from
+//! Spotlight) for as long as lattice runs. `alt` is Option; Ctrl and Shift are themselves.
 
 use super::ffi::{kCGEventFlagMaskAlternate, kCGEventFlagMaskCommand, kCGEventFlagMaskControl, kCGEventFlagMaskShift};
 use crate::config::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
@@ -14,7 +14,7 @@ pub const ESCAPE: u16 = 0x35;
 /// lattice's modifiers from a CGEvent's flags.
 pub fn mods(flags: u64) -> u8 {
     let mut m = 0;
-    if flags & kCGEventFlagMaskAlternate != 0 {
+    if flags & kCGEventFlagMaskCommand != 0 {
         m |= MOD_SUPER;
     }
     if flags & kCGEventFlagMaskShift != 0 {
@@ -23,7 +23,7 @@ pub fn mods(flags: u64) -> u8 {
     if flags & kCGEventFlagMaskControl != 0 {
         m |= MOD_CTRL;
     }
-    if flags & kCGEventFlagMaskCommand != 0 {
+    if flags & kCGEventFlagMaskAlternate != 0 {
         m |= MOD_ALT;
     }
     m
@@ -163,11 +163,11 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_by_position() {
+    fn command_is_super() {
         assert_eq!(mods(0), 0);
-        assert_eq!(mods(kCGEventFlagMaskAlternate), MOD_SUPER);
-        assert_eq!(mods(kCGEventFlagMaskCommand), MOD_ALT);
-        assert_eq!(mods(kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskControl), MOD_SUPER | MOD_SHIFT | MOD_CTRL);
+        assert_eq!(mods(kCGEventFlagMaskCommand), MOD_SUPER);
+        assert_eq!(mods(kCGEventFlagMaskAlternate), MOD_ALT);
+        assert_eq!(mods(kCGEventFlagMaskCommand | kCGEventFlagMaskShift | kCGEventFlagMaskControl), MOD_SUPER | MOD_SHIFT | MOD_CTRL);
         // Caps Lock and the other device flags don't count.
         assert_eq!(mods(0x0001_0000 | 0x100), 0);
     }

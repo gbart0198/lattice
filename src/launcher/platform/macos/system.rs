@@ -1,11 +1,18 @@
 //! The launcher's app catalog, launching and file actions on macOS. Apps are the `.app`
 //! bundles in the Applications folders (an app's id is its bundle's path), launched with
-//! `open`. Icons and focusing the launcher's own window aren't written yet.
+//! `open`. Icons are Finder's, from NSWorkspace. The launcher's window is a non-activating panel
+//! (Rune's), which takes the keyboard without bringing lattice to the front, so the focus calls
+//! here have nothing to do.
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::unsupported;
+use objc2::msg_send;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSImage, NSWorkspace};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
 use crate::launcher::platform::{App, Icon};
 
 pub fn com_init() {}
@@ -76,13 +83,79 @@ pub fn target_exe(id: &str) -> Option<String> {
     objc2::rc::autoreleasepool(|_| NSBundle::bundleWithPath(&NSString::from_str(id))?.executablePath().map(|p| p.to_string()))
 }
 
-pub fn icon(_id: &str, _size: u32) -> Option<Icon> {
-    unsupported("app icons");
-    None
+/// The app's icon at `size` pixels (`id` is the bundle's path).
+pub fn icon(id: &str, size: u32) -> Option<Icon> {
+    file_icon(id, size)
 }
 
-pub fn file_icon(_path: &str, _size: u32) -> Option<Icon> {
-    None
+/// A file's, folder's or app bundle's icon at `size` pixels, as Finder draws it.
+pub fn file_icon(path: &str, size: u32) -> Option<Icon> {
+    if path.is_empty() || size == 0 || size > 1024 {
+        return None;
+    }
+    let rgba = objc2::rc::autoreleasepool(|_| {
+        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+        render(&image, size)
+    })?;
+    Some(Icon { size, rgba: rgba.into() })
+}
+
+/// Draws `image` into a `size`-pixel square, as straight-alpha RGBA.
+fn render(image: &NSImage, size: u32) -> Option<Vec<u8>> {
+    let side = size as usize;
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size as f64, size as f64));
+    let none: *const AnyObject = std::ptr::null();
+    // Not retained by us: it lives as long as the autorelease pool around the caller.
+    let cg: *const CGImage = unsafe { msg_send![image, CGImageForProposedRect: &mut rect as *mut NSRect, context: none, hints: none] };
+    if cg.is_null() {
+        return None;
+    }
+    let mut px = vec![0u8; side * side * 4];
+    unsafe {
+        let space = CGColorSpaceCreateDeviceRGB();
+        let ctx = CGBitmapContextCreate(px.as_mut_ptr().cast(), side, side, 8, side * 4, space, K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST);
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return None;
+        }
+        CGContextDrawImage(ctx, rect, cg);
+        CGContextRelease(ctx);
+    }
+    unpremultiply(&mut px);
+    px.as_chunks::<4>().0.iter().any(|p| p[3] != 0).then_some(px)
+}
+
+/// CoreGraphics draws premultiplied; icons are straight alpha.
+fn unpremultiply(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        if a != 0 && a != 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
+const K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
+
+/// CGImageRef's pointee, typed so objc2's message check matches AppKit's signature.
+#[repr(C)]
+struct CGImage {
+    _opaque: [u8; 0],
+}
+
+unsafe impl objc2::encode::RefEncode for CGImage {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGImage", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+    fn CGContextDrawImage(ctx: *mut c_void, rect: NSRect, image: *const CGImage);
+    fn CGContextRelease(ctx: *mut c_void);
 }
 
 /// Opens an app (or brings it to the front, if it's running), as the Dock does.

@@ -12,8 +12,8 @@ state and the WinEvent hooks. A third thread runs only the low-level keyboard ho
 **Platforms.** Everything OS-specific is in `platform/` (and `launcher/platform/`, kept apart
 so the launcher imports nothing from the rest of lattice): one back end per OS with the same
 modules and functions, picked at compile time. `platform/windows/` is Win32; `platform/macos/` is
-the Accessibility API (windows), a CGEventTap (keys) and a Unix socket (IPC), with the border,
-animations and icons still stubs that log what isn't written yet. Win32 (`windows::`,
+the Accessibility API (windows), a CGEventTap (keys), a Unix socket (IPC), and AppKit windows on
+the main thread for the border and the animation overlay (`main_async`). Win32 (`windows::`,
 `std::os::windows`) only goes under a `platform/windows/` folder: `scripts/check-platforms.sh`
 fails otherwise. A new OS call needs a function in both back ends.
 

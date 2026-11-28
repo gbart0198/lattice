@@ -209,6 +209,7 @@ pub fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
 
 /// For a preview of a `src`-sized source drawn at `dest`: the part of `dest` inside `clip`, and
 /// the matching part of the source. None when nothing of it is inside.
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end uses it
 pub fn clip_preview(dest: Rect, clip: Option<Rect>, src: (i32, i32)) -> Option<(Rect, Rect)> {
     let full = Rect::new(0, 0, src.0, src.1);
     let Some(c) = clip else { return Some((dest, full)) };

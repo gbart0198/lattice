@@ -4,7 +4,7 @@
 //!   Callbacks only queue work (`crate::hooks::push_*`), as on Windows. Apps that start or quit
 //!   are found by comparing the running apps once a second (`SCAN`).
 //! - the keyboard thread runs a CGEventTap (it needs its own run loop, like Windows' low-level
-//!   hook): keybinds are swallowed by returning NULL. It also sees the left button go up,
+//!   hook): keybinds are swallowed by returning NULL. `keys.rs` maps the modifiers. It also sees the left button go up,
 //!   which ends a window drag (macOS has no move-size-end event).
 //! - other threads (the event tap, IPC connections, display changes) hand things to the WM
 //!   thread through `post` and `wake`.
@@ -119,18 +119,12 @@ extern "C" fn on_ax(_obs: AXObserverRef, element: AXUIElementRef, note: CFString
         "AXFocusedWindowChanged" => {
             let pid = tag as i32;
             if apps::frontmost() == Some(pid)
-                && let Some(id) = Element::borrowed(element).and_then(|el| win::register(el, pid))
+                && let Some(id) = Element::borrowed(element).and_then(win::window_of).and_then(|el| win::register(el, pid))
             {
                 push(Event::Foreground(id));
             }
         }
-        "AXApplicationActivated" => {
-            let pid = tag as i32;
-            let focused = Element::app(pid).and_then(|a| a.element("AXFocusedWindow"));
-            if let Some(id) = focused.and_then(|el| win::register(el, pid)) {
-                push(Event::Foreground(id));
-            }
-        }
+        "AXApplicationActivated" => report_focused(tag as i32),
         "AXApplicationHidden" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Hide(id))),
         "AXApplicationShown" => win::known(tag as i32).into_iter().for_each(|(id, _)| push(Event::Show(id))),
         "AXUIElementDestroyed" => {
@@ -217,6 +211,18 @@ fn scan(w: &mut Watch, announce: bool) {
         if announce {
             ids.into_iter().for_each(|id| push(Event::Show(id)));
         }
+        // An app that just started was activated before it could be watched, and at startup
+        // nothing has been activated yet: report the front window, or focus stays unknown.
+        if apps::frontmost() == Some(pid) {
+            report_focused(pid);
+        }
+    }
+}
+
+fn report_focused(pid: i32) {
+    let focused = Element::app(pid).and_then(|a| a.element("AXFocusedWindow")).and_then(win::window_of);
+    if let Some(id) = focused.and_then(|el| win::register(el, pid)) {
+        push(Event::Foreground(id));
     }
 }
 

@@ -153,12 +153,10 @@ unsafe extern "C" {
     pub fn AXIsProcessTrusted() -> Boolean;
     pub fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> Boolean;
     pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
-    pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCopyAttributeValue(el: AXUIElementRef, attr: CFStringRef, value: *mut CFTypeRef) -> AXError;
     pub fn AXUIElementSetAttributeValue(el: AXUIElementRef, attr: CFStringRef, value: CFTypeRef) -> AXError;
     pub fn AXUIElementIsAttributeSettable(el: AXUIElementRef, attr: CFStringRef, settable: *mut Boolean) -> AXError;
     pub fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> AXError;
-    pub fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut i32) -> AXError;
     pub fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> AXError;
     pub fn AXValueCreate(kind: u32, value: *const c_void) -> AXValueRef;
     pub fn AXValueGetValue(v: AXValueRef, kind: u32, value: *mut c_void) -> Boolean;
@@ -246,6 +244,26 @@ unsafe extern "C" {
 }
 
 // ---------------------------------------------------------------------------------------------
+// CoreGraphics bitmaps (the focus border's strips)
+
+pub const kCGImageAlphaPremultipliedFirst: u32 = 2;
+pub const kCGBitmapByteOrder32Little: u32 = 2 << 12;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    pub fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    pub fn CGColorSpaceRelease(space: *mut c_void);
+    pub fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+    pub fn CGBitmapContextCreateImage(ctx: *mut c_void) -> *mut c_void;
+    pub fn CGContextRelease(ctx: *mut c_void);
+    pub fn CGImageRelease(image: *mut c_void);
+    pub fn CGWindowListCreateImage(bounds: CGRect, options: u32, window: u32, image_options: u32) -> *mut c_void;
+    pub fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+pub const kCGWindowListOptionIncludingWindow: u32 = 1 << 3;
+pub const kCGWindowImageBoundsIgnoreFraming: u32 = 1 << 0;
+
 // libdispatch (in libSystem)
 
 #[repr(C)]

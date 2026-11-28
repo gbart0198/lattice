@@ -6,10 +6,6 @@
 
 // Release builds have no console window; logs go to %APPDATA%\lattice\lattice.log.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// The macOS back end doesn't draw the focus border, app icons or animations yet, so the shared
-// code for them (`border.rs`'s shape, `AppIcon::new`, preview clipping) and a few Windows-only
-// paths (cloaking, faded windows) are unused there. Drop this once those are written.
-#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 mod anim;
 mod bar;
@@ -383,7 +379,8 @@ fn main() {
     tour::start_if_new();
     update::start_background();
     if !windows.is_empty() {
-        rune::run_windows(move |_displays| windows);
+        // macOS: an accessory app, with no Dock icon or menu bar of its own (ignored elsewhere).
+        rune::run_windows_with(rune::RunOptions { accessory: true }, move |_displays| windows);
         // The UI only returns if the bar was closed: shut the WM down too.
         shared::send_command(config::Command::Quit);
     }

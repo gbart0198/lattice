@@ -31,6 +31,9 @@ mod everything;
 mod files;
 mod index;
 mod platform;
+/// Icons as Finder draws them, which lattice's bar uses too.
+#[cfg(target_os = "macos")]
+pub(crate) use platform::system::file_icon;
 mod rank;
 pub(crate) use platform::App as CatalogApp;
 use platform::{control, system};
@@ -288,7 +291,11 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         // would start a GPU device (tens of MB) for a search box. DWM rounds the corners.
         ..Default::default()
     }
-    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true));
+    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true))
+    // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
+    // it) to the front, so Escape hands the keys straight back.
+    // Pop-up menu level: above the focus border (floating) and the bar (status).
+    .macos(|m| m.nonactivating_panel(true).level(101));
     WindowSpec::from_app("launcher", app).configured_options(options).into()
 }
 
