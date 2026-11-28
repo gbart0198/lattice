@@ -829,12 +829,19 @@ impl Wm {
                 (target.offset(0, down * height), anim::WARMUP + slide.stagger * order.min(4) as u32)
             };
             let clip = Some(self.tiling_area(w.mon));
+            // A hidden window is placed first (it only notes where it'll be shown), so the
+            // animator takes it with its new tile: on macOS a parked window stays parked until
+            // its snapshot lands there. One on screen is placed once its preview hides it.
+            let moved = win::frame_rect(hwnd) != Some(target);
+            if moved && !on_screen {
+                win::place(hwnd, target);
+            }
             // Before it's shown, so it never appears in place first. `show_window` calls off a
             // pending hide.
             if !self.anim.glide(hwnd, Glide::sliding(from, target, slide, clip).delay(delay)) {
                 self.stop_anim(hwnd);
             }
-            if win::frame_rect(hwnd) != Some(target) {
+            if moved && on_screen {
                 win::place(hwnd, target);
             }
             self.show_window(hwnd);
