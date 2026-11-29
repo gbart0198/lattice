@@ -11,8 +11,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Once;
-use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -22,7 +20,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::ffi::*;
 use super::{main_async, screens};
-use crate::anim::{Backend, Stepping, Thumb};
+use crate::anim::{Backend, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::{self, Faded}};
 use crate::shared::mark_faded;
@@ -33,10 +31,6 @@ pub mod preview;
 const LEVEL: isize = 3;
 /// CanJoinAllSpaces | Stationary | IgnoresCycle.
 const ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
-/// Gliding real windows, without the Screen Recording permission: a few steps per glide (a fast
-/// move gets three or four, a fancy one eight), and no more windows than a retile of one
-/// monitor usually moves. Each step is a size, a move and a size, answered by the app.
-pub(super) const STEPPING: Stepping = Stepping { every: Duration::from_millis(40), max: 4 };
 
 #[derive(Default)]
 pub struct Native {
@@ -147,29 +141,6 @@ impl Backend for Native {
     fn arrived(&self, h: WindowId, r: Rect) -> bool {
         win::frame_rect(h) == Some(r)
     }
-
-    fn stepping(&self) -> Option<Stepping> {
-        (!can_snapshot()).then_some(STEPPING)
-    }
-}
-
-/// Whether lattice has the Screen Recording permission, which snapshots need. The first time
-/// it hasn't, the log says what that costs and where to grant it.
-fn can_snapshot() -> bool {
-    if unsafe { CGPreflightScreenCaptureAccess() } {
-        return true;
-    }
-    static SAID: Once = Once::new();
-    SAID.call_once(|| {
-        log::warn!(
-            "macOS: no Screen Recording permission, so animations move the real windows in steps \
-             (up to {} at once; more than that, and workspace slides, move instantly). For smooth \
-             glides, allow lattice in System Settings > Privacy & Security > Screen & System Audio \
-             Recording, then restart it.",
-            STEPPING.max
-        )
-    });
-    false
 }
 
 /// Every monitor's rect, together (pixels).
@@ -196,7 +167,8 @@ fn layer_rect(r: Rect, parent: Rect, s: f64) -> NSRect {
 /// A picture of window `h` as it is now, without its shadow. None without the Screen Recording
 /// permission (macOS then hands back an image without the window in it).
 fn snapshot(h: WindowId) -> Option<Image> {
-    if !can_snapshot() {
+    if !unsafe { CGPreflightScreenCaptureAccess() } {
+        super::unsupported("animations without the Screen Recording permission");
         return None;
     }
     let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
