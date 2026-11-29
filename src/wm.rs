@@ -93,7 +93,8 @@ struct Workspace {
 
 struct Monitor {
     info: MonitorInfo,
-    bar_px: i32,
+    /// The strip the bar takes out of the work area, on the primary monitor only.
+    strip: Option<Rect>,
 }
 
 pub struct Wm {
@@ -259,8 +260,8 @@ impl Wm {
         self.monitors = win::monitors()
             .into_iter()
             .map(|info| {
-                let bar_px = if self.cfg.bar.reserves_space() && info.primary { (self.cfg.bar.height * info.scale).round() as i32 } else { 0 };
-                Monitor { info, bar_px }
+                let strip = if info.primary { self.cfg.bar.strip(info.work, info.scale) } else { None };
+                Monitor { info, strip }
             })
             .collect();
         let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
@@ -276,7 +277,7 @@ impl Wm {
             ws.splits = ws.splits.drain().filter_map(|(m, v)| remap.get(m).map(|n| (*n, v))).collect();
         }
         self.focused_monitor = self.focused_monitor.min(self.monitors.len().saturating_sub(1));
-        // Keep the bar across the top of the primary monitor's (possibly new) work area.
+        // Keep the bar along its edge of the primary monitor's (possibly new) work area.
         // A hidden one is placed when it's shown again.
         if let Some(r) = self.bar_rect().filter(|_| !self.bar_hidden) {
             let bar = self.bar_hwnd();
@@ -371,10 +372,7 @@ impl Wm {
 
     fn tiling_area(&self, mon: usize) -> Rect {
         let m = &self.monitors[mon];
-        let mut r = m.info.work;
-        r.y += m.bar_px;
-        r.h -= m.bar_px;
-        r
+        self.cfg.bar.tiling_area(m.info.work, m.info.scale, m.info.primary)
     }
 
     /// The managed window that has keyboard focus, if any.
@@ -2003,11 +2001,10 @@ impl Wm {
         }
     }
 
-    /// Where the bar goes: across the top of the primary monitor's work area. None with the
-    /// bar off.
+    /// Where the bar goes: across the primary monitor's work area, along the edge the config
+    /// picks. None with the bar off.
     fn bar_rect(&self) -> Option<Rect> {
-        let m = self.monitors.iter().find(|m| m.info.primary && m.bar_px > 0)?;
-        Some(Rect::new(m.info.work.x, m.info.work.y, m.info.work.w, m.bar_px))
+        self.monitors.iter().find(|m| m.info.primary).and_then(|m| m.strip)
     }
 
     /// The bar's window, found once (it opens on the main thread, maybe after `Wm::new`).
@@ -2021,16 +2018,16 @@ impl Wm {
     /// Hides the bar while the foreground window is a fullscreen app on its monitor (a game,
     /// a video), and shows it again once focus moves on. Over a fullscreen game, an
     /// always-on-top bar costs a frame of latency (Windows composes the game instead of
-    /// flipping it straight to the screen) and covers its top strip. Hidden, the bar doesn't
+    /// flipping it straight to the screen) and covers its strip. Hidden, the bar doesn't
     /// redraw either. Runs once per batch of events: a foreground change, or the foreground
     /// window going fullscreen (a location change), lands in one.
     pub fn update_bar(&mut self) {
-        let Some(m) = self.monitors.iter().find(|m| m.info.primary && m.bar_px > 0) else { return };
+        let Some(m) = self.monitors.iter().find(|m| m.info.primary) else { return };
+        let Some(r) = m.strip else { return };
         let hide = win::is_fullscreen_on(win::foreground(), m.info.rect);
         if hide == self.bar_hidden {
             return;
         }
-        let Some(r) = self.bar_rect() else { return };
         if !crate::bar::set_hidden(hide) {
             return;
         }

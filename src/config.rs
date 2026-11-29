@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use crate::layout::LayoutKind;
+use crate::layout::{LayoutKind, Rect};
 
 /// The commented default config as written, with Windows's binds (`super` is the Win key).
 /// Use `default_config()`, which gives macOS its own binds.
@@ -134,14 +134,45 @@ impl Default for General {
     }
 }
 
+/// Which edge of the primary monitor's work area the bar or the pill sits on.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Top,
+    Bottom,
+}
+
+/// Where a bar or pill narrower than the screen sits, across its edge.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Bar {
     pub enabled: bool,
-    /// "bar": a permanent bar across the top of the primary monitor, with space kept for it.
-    /// "pill": no bar; a pill of workspaces fades in at the top of the screen when the
+    /// "bar": a permanent bar along one edge of the primary monitor, with space kept for it.
+    /// "pill": no bar; a pill of workspaces fades in at one edge of the screen when the
     /// workspace changes, then fades out. Default: "pill" on macOS, "bar" on Windows.
     pub style: String,
+    /// Where the bar sits: "top" or "bottom" of the primary monitor's work area.
+    pub position: Edge,
+    /// Where the pill sits: "top" or "bottom" of the primary monitor's work area.
+    pub pill_position: Edge,
+    /// Bar width as a percent of the work area; a narrower bar follows `align`.
+    pub width: f32,
+    /// Where a bar narrower than the screen sits: "left", "center" or "right".
+    pub align: Align,
+    /// Gap in logical pixels between the bar and its edge of the work area.
+    pub margin: f32,
+    /// Where the pill sits when its overlay is wider than it: "left", "center" or "right".
+    pub pill_align: Align,
+    /// Gap in logical pixels between the pill and its edge of the work area.
+    pub pill_margin: f32,
     pub height: f32,
     pub font_size: f32,
     /// Font family for the bar (any installed font); empty uses the built-in Inter.
@@ -170,9 +201,61 @@ impl Bar {
         self.style == BAR_STYLE_PILL
     }
 
-    /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
+    /// Whether tiling keeps a strip for the bar along one edge of the primary monitor.
     pub fn reserves_space(&self) -> bool {
         self.enabled && !self.is_pill()
+    }
+
+    /// The edge the bar or the pill sits on.
+    pub fn edge(&self) -> Edge {
+        if self.is_pill() { self.pill_position } else { self.position }
+    }
+
+    /// The strip the bar occupies on `work`, the primary monitor's work area, in pixels; None
+    /// when nothing is reserved (a pill, or the bar off).
+    pub fn strip(&self, work: Rect, scale: f32) -> Option<Rect> {
+        if !self.reserves_space() {
+            return None;
+        }
+        let (px, m) = self.band(scale);
+        let w = (work.w as f32 * self.width / 100.0).round() as i32;
+        let x = match self.align {
+            Align::Left => work.x,
+            Align::Center => work.x + (work.w - w) / 2,
+            Align::Right => work.x + work.w - w,
+        };
+        let y = match self.position {
+            Edge::Top => work.y + m,
+            Edge::Bottom => work.y + work.h - m - px,
+        };
+        Some(Rect::new(x, y, w, px))
+    }
+
+    /// The bar's thickness and its margin from the edge, in pixels.
+    fn band(&self, scale: f32) -> (i32, i32) {
+        ((self.height * scale).round() as i32, (self.margin * scale).round() as i32)
+    }
+
+    /// Keeps the numbers a user can't sensibly go past within bounds.
+    fn clamp(&mut self) {
+        self.height = self.height.clamp(16.0, 80.0);
+        self.width = self.width.clamp(10.0, 100.0);
+        self.margin = self.margin.clamp(0.0, 100.0);
+        self.pill_margin = self.pill_margin.clamp(0.0, 100.0);
+    }
+
+    /// The area windows tile in on a monitor: `work`, minus the bar's band on the primary,
+    /// across the full width whatever the bar's width.
+    pub fn tiling_area(&self, work: Rect, scale: f32, primary: bool) -> Rect {
+        if !primary || !self.reserves_space() {
+            return work;
+        }
+        let (px, m) = self.band(scale);
+        let r = px + m;
+        match self.position {
+            Edge::Top => Rect::new(work.x, work.y + r, work.w, work.h - r),
+            Edge::Bottom => Rect::new(work.x, work.y, work.w, work.h - r),
+        }
     }
 }
 
@@ -182,6 +265,13 @@ impl Default for Bar {
             enabled: true,
             // macOS has its menu bar up there already; Windows users get the bar they know.
             style: if cfg!(target_os = "macos") { BAR_STYLE_PILL } else { BAR_STYLE_BAR }.into(),
+            position: Edge::Top,
+            pill_position: Edge::Bottom,
+            width: 100.0,
+            align: Align::Center,
+            margin: 0.0,
+            pill_align: Align::Center,
+            pill_margin: 8.0,
             height: 30.0,
             font_size: 13.0,
             font: String::new(),
@@ -495,7 +585,7 @@ pub fn load() -> Config {
     g.master_ratio = g.master_ratio.clamp(0.1, 0.9);
     g.gaps_inner = g.gaps_inner.max(0);
     g.gaps_outer = g.gaps_outer.max(0);
-    cfg.bar.height = cfg.bar.height.clamp(16.0, 80.0);
+    cfg.bar.clamp();
     if ![BAR_STYLE_BAR, BAR_STYLE_PILL].contains(&cfg.bar.style.as_str()) {
         let default = Bar::default().style;
         log::error!("config: bar.style {:?} is not \"bar\" or \"pill\"; using {default:?}", cfg.bar.style);
@@ -896,6 +986,90 @@ mod tests {
         let style_only = toml::from_str::<Config>("[animations]\nenabled = true").unwrap();
         assert_eq!(style_only.animations.active(), Some(AnimStyle::Fancy));
         assert!(toml::from_str::<Config>("[animations]\nstyle = \"wobbly\"").is_err());
+    }
+
+    #[test]
+    fn bar_edges_default_and_parse() {
+        let b = Bar::default();
+        assert_eq!((b.position, b.pill_position), (Edge::Top, Edge::Bottom));
+        assert_eq!((b.width, b.align, b.margin), (100.0, Align::Center, 0.0));
+        assert_eq!((b.pill_align, b.pill_margin), (Align::Center, 8.0));
+        let cfg = toml::from_str::<Config>(
+            "[bar]\nposition = \"bottom\"\npill_position = \"top\"\nwidth = 60\nalign = \"right\"\nmargin = 12\npill_align = \"left\"\npill_margin = 4",
+        )
+        .unwrap();
+        assert_eq!((cfg.bar.position, cfg.bar.pill_position), (Edge::Bottom, Edge::Top));
+        assert_eq!((cfg.bar.width, cfg.bar.align, cfg.bar.margin), (60.0, Align::Right, 12.0));
+        assert_eq!((cfg.bar.pill_align, cfg.bar.pill_margin), (Align::Left, 4.0));
+        assert!(toml::from_str::<Config>("[bar]\nposition = \"left\"").is_err());
+        assert!(toml::from_str::<Config>("[bar]\nalign = \"middle\"").is_err());
+        assert!(toml::from_str::<Config>("[bar]\npill_align = \"top\"").is_err());
+        // A config without the keys gets the defaults.
+        let plain = toml::from_str::<Config>("[bar]\nenabled = true").unwrap();
+        assert_eq!((plain.bar.position, plain.bar.pill_position), (Edge::Top, Edge::Bottom));
+        assert_eq!((plain.bar.width, plain.bar.align, plain.bar.margin), (100.0, Align::Center, 0.0));
+        assert_eq!((plain.bar.pill_align, plain.bar.pill_margin), (Align::Center, 8.0));
+    }
+
+    #[test]
+    fn bar_sizes_clamp() {
+        let mut b = Bar { height: 4.0, width: 5.0, margin: -3.0, pill_margin: 500.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!((b.height, b.width, b.margin, b.pill_margin), (16.0, 10.0, 0.0, 100.0));
+        let mut b = Bar { height: 100.0, width: 200.0, margin: 300.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!((b.height, b.width, b.margin), (80.0, 100.0, 100.0));
+    }
+
+    #[test]
+    fn bar_strip_and_tiling_area() {
+        let work = Rect::new(0, 24, 1920, 1056);
+        let bar = Bar { style: BAR_STYLE_BAR.into(), height: 30.0, ..Bar::default() };
+        assert_eq!(bar.edge(), Edge::Top);
+        assert_eq!(bar.strip(work, 1.0), Some(Rect::new(0, 24, 1920, 30)));
+        assert_eq!(bar.tiling_area(work, 1.0, true), Rect::new(0, 54, 1920, 1026));
+        assert_eq!(bar.tiling_area(work, 1.0, false), work, "only the primary monitor reserves space");
+
+        let bottom = Bar { position: Edge::Bottom, ..bar.clone() };
+        assert_eq!(bottom.edge(), Edge::Bottom);
+        assert_eq!(bottom.strip(work, 1.0), Some(Rect::new(0, 1050, 1920, 30)));
+        assert_eq!(bottom.tiling_area(work, 1.0, true), Rect::new(0, 24, 1920, 1026));
+        // The scale applies to the strip's thickness.
+        assert_eq!(bottom.strip(work, 1.5), Some(Rect::new(0, 1035, 1920, 45)));
+
+        // A margin keeps the bar off its edge, and windows stay clear of margin + height.
+        let inset = Bar { margin: 10.0, ..bar.clone() };
+        assert_eq!(inset.strip(work, 1.0), Some(Rect::new(0, 34, 1920, 30)));
+        assert_eq!(inset.tiling_area(work, 1.0, true), Rect::new(0, 64, 1920, 1016));
+        let inset_bottom = Bar { position: Edge::Bottom, margin: 10.0, ..bar.clone() };
+        assert_eq!(inset_bottom.strip(work, 1.0), Some(Rect::new(0, 1040, 1920, 30)));
+        assert_eq!(inset_bottom.tiling_area(work, 1.0, true), Rect::new(0, 24, 1920, 1016));
+        // At 150%, both the height and the margin scale; the width stays a percent of `work`.
+        let scaled = Bar { margin: 10.0, ..bar.clone() };
+        assert_eq!(scaled.strip(work, 1.5), Some(Rect::new(0, 39, 1920, 45)));
+        assert_eq!(scaled.tiling_area(work, 1.5, true), Rect::new(0, 84, 1920, 996));
+
+        // A narrower bar follows `align`, but tiling still gives up the whole edge.
+        let half = Bar { width: 50.0, ..bar.clone() };
+        assert_eq!(half.strip(work, 1.0), Some(Rect::new(480, 24, 960, 30)));
+        assert_eq!(half.tiling_area(work, 1.0, true), Rect::new(0, 54, 1920, 1026));
+        let left = Bar { width: 50.0, align: Align::Left, ..bar.clone() };
+        assert_eq!(left.strip(work, 1.0), Some(Rect::new(0, 24, 960, 30)));
+        let right = Bar { width: 50.0, align: Align::Right, ..bar.clone() };
+        assert_eq!(right.strip(work, 1.0), Some(Rect::new(960, 24, 960, 30)));
+        let right_bottom = Bar { width: 50.0, align: Align::Right, position: Edge::Bottom, margin: 10.0, ..bar.clone() };
+        assert_eq!(right_bottom.strip(work, 1.5), Some(Rect::new(960, 1020, 960, 45)));
+
+        let pill = Bar { style: BAR_STYLE_PILL.into(), ..bar.clone() };
+        assert_eq!(pill.strip(work, 1.0), None, "the pill reserves nothing");
+        assert_eq!(pill.tiling_area(work, 1.0, true), work);
+        assert_eq!(pill.edge(), Edge::Bottom, "the pill's own edge");
+        let pill_top = Bar { style: BAR_STYLE_PILL.into(), pill_position: Edge::Top, ..bar.clone() };
+        assert_eq!(pill_top.edge(), Edge::Top);
+
+        let off = Bar { enabled: false, ..bar.clone() };
+        assert_eq!(off.strip(work, 1.0), None);
+        assert_eq!(off.tiling_area(work, 1.0, true), work);
     }
 
     #[test]

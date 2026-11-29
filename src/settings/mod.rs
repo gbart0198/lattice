@@ -20,6 +20,12 @@ const TABS: [&str; 6] = ["General", "Apps", "Setups", "Bar", "Border", "Keybinds
 const LAYOUTS: [&str; 3] = ["dwindle", "master", "monocle"];
 const NEW_WINDOW: [&str; 2] = ["after_focused", "end"];
 const APP_DISPLAY: [&str; 3] = ["icons", "names", "both"];
+/// Bar styles, and the edges and alignments they and their pill take.
+const STYLES: [&str; 2] = [config::BAR_STYLE_BAR, config::BAR_STYLE_PILL];
+/// Where the bar and the pill sit (see `config::Edge`).
+const EDGES: [&str; 2] = ["top", "bottom"];
+/// Where a narrower bar or pill sits across its edge (see `config::Align`).
+const ALIGNS: [&str; 3] = ["left", "center", "right"];
 const ANIM_STYLES: [&str; 2] = ["fancy", "fast"];
 /// The animation picker: off, or one of `ANIM_STYLES`.
 const ANIMATIONS: [&str; 3] = ["off", "fancy", "fast"];
@@ -71,7 +77,20 @@ struct S {
     apps: Vec<Assign>,
     // [bar]
     bar_enabled: bool,
+    /// Index into `STYLES`: "bar" or "pill".
+    bar_style: usize,
     bar_height: f32,
+    /// Index into `EDGES`: where the bar sits, and where the pill does.
+    bar_position: usize,
+    pill_position: usize,
+    /// Bar width as a percent of the work area, and its alignment (index into `ALIGNS`) and
+    /// margin from its edge.
+    bar_width: f32,
+    bar_align: usize,
+    bar_margin: f32,
+    /// The pill's alignment (index into `ALIGNS`) and margin from its edge.
+    pill_align: usize,
+    pill_margin: f32,
     font_size: f32,
     /// Bar font family; empty = built-in Inter.
     font: String,
@@ -115,6 +134,21 @@ struct S {
 
 fn idx(list: &[&str], v: &str) -> usize {
     list.iter().position(|x| *x == v).unwrap_or(0)
+}
+
+fn edge_idx(e: config::Edge) -> usize {
+    match e {
+        config::Edge::Top => 0,
+        config::Edge::Bottom => 1,
+    }
+}
+
+fn align_idx(a: config::Align) -> usize {
+    match a {
+        config::Align::Left => 0,
+        config::Align::Center => 1,
+        config::Align::Right => 2,
+    }
 }
 
 fn init() -> S {
@@ -167,7 +201,15 @@ fn init() -> S {
         other_rules: cfg.rules.len().saturating_sub(apps.len()),
         apps,
         bar_enabled: b.enabled,
+        bar_style: idx(&STYLES, &b.style),
         bar_height: b.height,
+        bar_position: edge_idx(b.position),
+        pill_position: edge_idx(b.pill_position),
+        bar_width: b.width,
+        bar_align: align_idx(b.align),
+        bar_margin: b.margin,
+        pill_align: align_idx(b.pill_align),
+        pill_margin: b.pill_margin,
         font_size: b.font_size,
         font: b.font.trim().to_string(),
         font_picker: rune_kit::ComboboxState::default(),
@@ -212,12 +254,13 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
-        s.bar_enabled, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu, s.show_memory,
-        s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text, s.muted.text,
-        s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
-        s.border_color.text, s.glow, s.glow_opacity, 0
+        s.bar_enabled, s.bar_style, s.bar_position, s.pill_position, s.bar_width, s.bar_align, s.bar_margin,
+        s.pill_align, s.pill_margin, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu,
+        s.show_memory, s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text,
+        s.muted.text, s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
+        s.border_color.text, s.glow, s.glow_opacity
     )
 }
 
@@ -406,6 +449,14 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "animations", "style", ANIM_STYLES[s.anim_style]);
 
     set(&mut doc, "bar", "enabled", s.bar_enabled);
+    set(&mut doc, "bar", "style", STYLES[s.bar_style]);
+    set(&mut doc, "bar", "position", EDGES[s.bar_position]);
+    set(&mut doc, "bar", "pill_position", EDGES[s.pill_position]);
+    set(&mut doc, "bar", "width", s.bar_width.round() as i64);
+    set(&mut doc, "bar", "align", ALIGNS[s.bar_align]);
+    set(&mut doc, "bar", "margin", s.bar_margin.round() as i64);
+    set(&mut doc, "bar", "pill_align", ALIGNS[s.pill_align]);
+    set(&mut doc, "bar", "pill_margin", s.pill_margin.round() as i64);
     set(&mut doc, "bar", "height", s.bar_height.round() as i64);
     set(&mut doc, "bar", "font_size", s.font_size.round() as i64);
     set(&mut doc, "bar", "font", s.font.as_str());
@@ -599,6 +650,9 @@ fn color_field(p: &P, key: &str, label: &str, edit: &TextEdit, acc: fn(&mut S) -
 fn px(v: f32) -> String {
     format!("{} px", v.round() as i64)
 }
+fn percent(v: f32) -> String {
+    format!("{}%", v.round() as i64)
+}
 fn pct(v: f32) -> String {
     format!("{:.0}%", v * 100.0)
 }
@@ -778,16 +832,34 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
         });
         color_rows.push(r);
     }
+    // The style decides which set of controls applies; Position follows the style, and the
+    // values a style doesn't show are still saved.
+    let pill = s.bar_style == 1;
+    let mut rows = vec![
+        bar_preview(s, p),
+        toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
+        choice(p, "style", "Style", None, &STYLES, s.bar_style, |s| &mut s.bar_style),
+    ];
+    let position: fn(&mut S) -> &mut usize = if pill { |s| &mut s.pill_position } else { |s| &mut s.bar_position };
+    let current = if pill { s.pill_position } else { s.bar_position };
+    rows.push(choice(p, "pos", "Position", None, &EDGES, current, position));
+    if pill {
+        rows.push(choice(p, "pill-align", "Alignment", None, &ALIGNS, s.pill_align, |s| &mut s.pill_align));
+        rows.push(slider(p, "pill-margin", "Margin", s.pill_margin, 0.0, 40.0, 1.0, px, |s| &mut s.pill_margin));
+    } else {
+        rows.push(slider(p, "bar-w", "Width", s.bar_width, 10.0, 100.0, 5.0, percent, |s| &mut s.bar_width));
+        if s.bar_width < 100.0 {
+            rows.push(choice(p, "align", "Alignment", None, &ALIGNS, s.bar_align, |s| &mut s.bar_align));
+        }
+        rows.push(slider(p, "margin", "Margin", s.bar_margin, 0.0, 40.0, 1.0, px, |s| &mut s.bar_margin));
+    }
+    rows.push(slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height));
+    rows.push(slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size));
+    rows.push(font_row(s, p, overlays));
+    rows.push(choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display));
+    rows.push(text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format));
     vec![
-        section(p, "bar-sec", "", vec![
-            bar_preview(s, p),
-            toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
-            slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height),
-            slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size),
-            font_row(s, p, overlays),
-            choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display),
-            text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format),
-        ]),
+        section(p, "bar-sec", "", rows),
         section(p, "bar-show-sec", "Show", vec![show]),
         section(p, "bar-colors", "Colours", color_rows),
     ]
@@ -1269,6 +1341,10 @@ mod tests {
         unsafe { std::env::set_var("LATTICE_CONFIG", &path) };
 
         let mut s = init();
+        assert_eq!((s.bar_position, s.pill_position), (0, 1), "defaults: bar at the top, pill at the bottom");
+        assert_eq!((s.bar_width, s.bar_align, s.bar_margin), (100.0, 1, 0.0));
+        assert_eq!((s.pill_align, s.pill_margin), (1, 8.0));
+        assert_eq!(s.bar_style, idx(&STYLES, &Config::default().bar.style));
         // Animations apply on reload: turning them on asks for no restart.
         s.anim_enabled = true;
         s.anim_style = 1;
@@ -1282,6 +1358,14 @@ mod tests {
         s.glow_opacity = 0.7;
         s.layout = 1;
         s.font = "Segoe UI".into();
+        s.bar_style = 1;
+        s.bar_position = 1;
+        s.pill_position = 0;
+        s.bar_width = 60.0;
+        s.bar_align = 2;
+        s.bar_margin = 12.0;
+        s.pill_align = 0;
+        s.pill_margin = 4.0;
         s.binds.push(Bind { id: 999, chord: TextEdit::new("super+shift+t"), command: TextEdit::new("exec wt.exe") });
         save(&mut s).expect("save");
 
@@ -1292,6 +1376,10 @@ mod tests {
         assert!(text.contains("font = \"Segoe UI\""));
         assert!(text.contains("# Gap between tiled windows"), "comments survive");
         let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!((cfg.bar.position, cfg.bar.pill_position), (config::Edge::Bottom, config::Edge::Top));
+        assert_eq!(cfg.bar.style, config::BAR_STYLE_PILL);
+        assert_eq!((cfg.bar.width, cfg.bar.align, cfg.bar.margin), (60.0, config::Align::Right, 12.0));
+        assert_eq!((cfg.bar.pill_align, cfg.bar.pill_margin), (config::Align::Left, 4.0));
         assert_eq!(cfg.keybinds.len(), before + 1);
         assert_eq!(cfg.keybinds["super+shift+t"], "exec wt.exe");
         assert!(s.restart_needed, "border change needs a restart");
