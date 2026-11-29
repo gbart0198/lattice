@@ -355,8 +355,8 @@ in as a pill at the top of the primary monitor (below the menu bar on macOS) and
 a second later. The pill uses the bar's colours, font and `app_display`. Clicks pass through
 it. `style = "bar"` brings the permanent bar back.
 
-On macOS, `glass = true` under `[bar]` (the default on macOS) gives the bar, workspace pill and
-launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26); set
+On macOS, `glass = true` under `[general]` (the default on macOS) gives the bar, workspace
+pill and launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26); set
 `glass = false` for the opaque look.
 
 ### Focus border

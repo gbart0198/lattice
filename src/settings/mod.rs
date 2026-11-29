@@ -88,7 +88,7 @@ struct S {
     muted: TextEdit,
     accent: TextEdit,
     occupied: TextEdit,
-    bar_glass: bool,
+    glass: bool,
     // [border]
     border_enabled: bool,
     border_width: f32,
@@ -183,7 +183,7 @@ fn init() -> S {
         muted: TextEdit::new(b.muted.clone()),
         accent: TextEdit::new(b.accent.clone()),
         occupied: TextEdit::new(b.occupied.clone()),
-        bar_glass: b.glass,
+        glass: g.glass,
         border_enabled: br.enabled,
         border_width: br.width,
         border_radius: br.radius,
@@ -216,7 +216,7 @@ fn ui_fingerprint(s: &S) -> String {
         s.font,
         s.bar_enabled, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu, s.show_memory,
         s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text, s.muted.text,
-        s.accent.text, s.occupied.text, s.bar_glass, s.border_enabled, s.border_width, s.border_radius,
+        s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
         s.border_color.text, s.glow, s.glow_opacity, 0
     )
 }
@@ -398,6 +398,9 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "general", "follow_activation", s.follow_activation);
     set(&mut doc, "general", "mouse_follows_focus", s.mouse_follows_focus);
     set(&mut doc, "general", "check_for_updates", s.check_updates);
+    if cfg!(target_os = "macos") {
+        set(&mut doc, "general", "glass", s.glass);
+    }
 
     set(&mut doc, "animations", "enabled", s.anim_enabled);
     set(&mut doc, "animations", "style", ANIM_STYLES[s.anim_style]);
@@ -418,9 +421,6 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "bar", "muted", s.muted.text.trim());
     set(&mut doc, "bar", "accent", s.accent.text.trim());
     set(&mut doc, "bar", "occupied", s.occupied.text.trim());
-    if cfg!(target_os = "macos") {
-        set(&mut doc, "bar", "glass", s.bar_glass);
-    }
 
     set(&mut doc, "border", "enabled", s.border_enabled);
     set(&mut doc, "border", "width", s.border_width.round() as i64);
@@ -607,7 +607,7 @@ fn count(v: f32) -> String {
 }
 
 fn general_tab(s: &S, p: &P) -> Vec<El> {
-    vec![
+    let mut sections = vec![
         section(p, "layout-sec", "Tiling", vec![
             choice(p, "layout", "Layout", None, &LAYOUTS, s.layout, |s| &mut s.layout),
             choice(p, "new-window", "New windows go", None, &["after focused", "at the end"], s.new_window, |s| &mut s.new_window),
@@ -623,11 +623,24 @@ fn general_tab(s: &S, p: &P) -> Vec<El> {
             toggle(p, "float-unres", "Float dialogs and fixed-size windows", None, s.float_unresizable, |s| &mut s.float_unresizable),
             toggle(p, "mouse-follow", "Mouse follows focus", None, s.mouse_follows_focus, |s| &mut s.mouse_follows_focus),
         ]),
-        section(p, "update-sec", "", vec![
-            update_row(s, p),
-            toggle(p, "check-updates", "Check for updates daily", None, s.check_updates, |s| &mut s.check_updates),
-        ]),
-    ]
+    ];
+    if cfg!(target_os = "macos") {
+        sections.push(section(p, "display-sec", "Display", vec![
+            toggle(
+                p,
+                "display-glass",
+                "Liquid Glass",
+                Some("Translucent glass behind the bar, workspace pill and launcher (restart required)"),
+                s.glass,
+                |s| &mut s.glass,
+            ),
+        ]));
+    }
+    sections.push(section(p, "update-sec", "", vec![
+        update_row(s, p),
+        toggle(p, "check-updates", "Check for updates daily", None, s.check_updates, |s| &mut s.check_updates),
+    ]));
+    sections
 }
 
 /// Off, or a style: one picker for `animations.enabled` and `animations.style`.
@@ -765,29 +778,16 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
         });
         color_rows.push(r);
     }
-    let mut bar_rows = vec![
-        bar_preview(s, p),
-        toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
-    ];
-    if cfg!(target_os = "macos") {
-        bar_rows.push(toggle(
-            p,
-            "bar-glass",
-            "Glass backdrop",
-            Some("Liquid Glass behind the bar, workspace pill and launcher (restart required)"),
-            s.bar_glass,
-            |s| &mut s.bar_glass,
-        ));
-    }
-    bar_rows.extend([
-        slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height),
-        slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size),
-        font_row(s, p, overlays),
-        choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display),
-        text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format),
-    ]);
     vec![
-        section(p, "bar-sec", "", bar_rows),
+        section(p, "bar-sec", "", vec![
+            bar_preview(s, p),
+            toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
+            slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height),
+            slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size),
+            font_row(s, p, overlays),
+            choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display),
+            text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format),
+        ]),
         section(p, "bar-show-sec", "Show", vec![show]),
         section(p, "bar-colors", "Colours", color_rows),
     ]
@@ -824,7 +824,7 @@ fn bar_preview(s: &S, p: &P) -> El {
         stats = stats.child(stat("BAT", "80%"));
     }
     stats = stats.child(text("16:20").font(font(650.0)).color(fg));
-    let preview_glass = cfg!(target_os = "macos") && s.bar_glass;
+    let preview_glass = cfg!(target_os = "macos") && s.glass;
     let mut bar = row()
         .w_full()
         .h(h)

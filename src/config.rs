@@ -103,6 +103,16 @@ pub struct General {
     pub mouse_follows_focus: bool,
     /// Look for a newer release on GitHub once a day (the installed copy only).
     pub check_for_updates: bool,
+    /// macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
+    /// workspace pill and launcher. Default: `true` on macOS, `false` on Windows.
+    pub glass: bool,
+}
+
+impl General {
+    /// Whether the macOS Liquid Glass backdrop is active for the bar, pill and launcher.
+    pub fn use_glass(&self) -> bool {
+        cfg!(target_os = "macos") && self.glass
+    }
 }
 
 impl Default for General {
@@ -119,6 +129,7 @@ impl Default for General {
             follow_activation: true,
             mouse_follows_focus: false,
             check_for_updates: true,
+            glass: cfg!(target_os = "macos"),
         }
     }
 }
@@ -148,9 +159,6 @@ pub struct Bar {
     pub muted: String,
     pub accent: String,
     pub occupied: String,
-    /// macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
-    /// workspace pill and launcher. Default: `true` on macOS, `false` on Windows.
-    pub glass: bool,
 }
 
 pub const BAR_STYLE_BAR: &str = "bar";
@@ -165,11 +173,6 @@ impl Bar {
     /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
     pub fn reserves_space(&self) -> bool {
         self.enabled && !self.is_pill()
-    }
-
-    /// Whether the macOS glass backdrop is active for the bar, pill and launcher.
-    pub fn use_glass(&self) -> bool {
-        cfg!(target_os = "macos") && self.glass
     }
 }
 
@@ -194,7 +197,6 @@ impl Default for Bar {
             muted: "#7f849c".into(),
             accent: "#89b4fa".into(),
             occupied: "#313244".into(),
-            glass: cfg!(target_os = "macos"),
         }
     }
 }
@@ -992,17 +994,17 @@ mod tests {
     }
 
     #[test]
-    fn bar_glass_default_and_parse() {
+    fn general_glass_default_and_parse() {
         let def = Config::default();
-        assert_eq!(def.bar.glass, cfg!(target_os = "macos"));
-        assert_eq!(def.bar.use_glass(), cfg!(target_os = "macos"));
+        assert_eq!(def.general.glass, cfg!(target_os = "macos"));
+        assert_eq!(def.general.use_glass(), cfg!(target_os = "macos"));
 
-        let on = toml::from_str::<Config>("[bar]\nglass = true").unwrap();
-        assert!(on.bar.glass);
-        assert_eq!(on.bar.use_glass(), cfg!(target_os = "macos"));
+        let on = toml::from_str::<Config>("[general]\nglass = true").unwrap();
+        assert!(on.general.glass);
+        assert_eq!(on.general.use_glass(), cfg!(target_os = "macos"));
 
-        let off = toml::from_str::<Config>("[bar]\nglass = false").unwrap();
-        assert!(!off.bar.glass);
-        assert!(!off.bar.use_glass());
+        let off = toml::from_str::<Config>("[general]\nglass = false").unwrap();
+        assert!(!off.general.glass);
+        assert!(!off.general.use_glass());
     }
 }

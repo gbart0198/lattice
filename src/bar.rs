@@ -27,6 +27,7 @@ struct Theme {
     muted: Color,
     accent: Color,
     occupied: Color,
+    glass: bool,
 }
 
 static CFG: OnceLock<config::Bar> = OnceLock::new();
@@ -228,7 +229,7 @@ fn app_chip(s: &State, app: &shared::AppInfo, color: Color) -> El {
 fn workspace_pill(s: &State, ws: &shared::WsInfo, height: f32) -> El {
     let t = theme();
     let c = cfg();
-    let glass = c.use_glass();
+    let glass = t.glass;
     let fill = if ws.focused {
         t.accent
     } else if ws.visible {
@@ -310,7 +311,7 @@ fn layout_button(layout: &str, height: f32) -> El {
         .px(7.0)
         .center()
         .radius(height / 2.0)
-        .fill(if cfg().use_glass() { t.occupied.alpha(0.55) } else { t.occupied })
+        .fill(if t.glass { t.occupied.alpha(0.55) } else { t.occupied })
         .on_press(|_s: &mut State| shared::send_command(Command::Layout(None)))
         .child(diagram)
 }
@@ -381,7 +382,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
         row().key("bar").w_full().h_full().px(8.0).gap(8.0).center_y().child(left).child(middle).child(right),
         Anchor::Bar,
     );
-    if c.use_glass() {
+    if t.glass {
         let frost = col()
             .key("bar-frost")
             .w_full()
@@ -396,8 +397,8 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
 }
 
 /// Runs the bar on the calling thread until the bar quits.
-pub fn run(bar_cfg: config::Bar) {
-    let Some(spec) = window(bar_cfg) else { return };
+pub fn run(bar_cfg: config::Bar, glass: bool) {
+    let Some(spec) = window(bar_cfg, glass) else { return };
     let windows: Vec<rune::AnyWindowSpec> = vec![spec];
     rune::run_windows(move |_displays| windows);
 }
@@ -409,18 +410,18 @@ const MAC_STATUS_LEVEL: isize = 25;
 /// NSWindowCollectionBehavior: CanJoinAllSpaces | Stationary | IgnoresCycle.
 const MAC_ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
 
-pub fn window(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
+pub fn window(bar_cfg: config::Bar, glass: bool) -> Option<rune::AnyWindowSpec> {
     if !bar_cfg.enabled {
         return None;
     }
     if bar_cfg.is_pill() {
-        return pill_spec(bar_cfg);
+        return pill_spec(bar_cfg, glass);
     }
-    bar_spec(bar_cfg).map(|spec| spec.boxed())
+    bar_spec(bar_cfg, glass).map(|spec| spec.boxed())
 }
 
 /// Sets the theme and config statics from the bar's config; returns its font families.
-fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
+fn init_statics(bar_cfg: config::Bar, glass: bool) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
     let _ = THEME.set(Theme {
         // Keep `bg` opaque so focused workspace-pill text stays crisp.
@@ -429,16 +430,17 @@ fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
         muted: color(&bar_cfg.muted, color(&fallback.muted, Color::default())),
         accent: color(&bar_cfg.accent, color(&fallback.accent, Color::default())),
         occupied: color(&bar_cfg.occupied, color(&fallback.occupied, Color::default())),
+        glass: cfg!(target_os = "macos") && glass,
     });
     let families = font_families(&bar_cfg.font);
     let _ = CFG.set(bar_cfg);
     families
 }
 
-fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
+fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>> {
     let height = bar_cfg.height;
-    let glass = bar_cfg.use_glass();
-    let families = init_statics(bar_cfg);
+    let glass = cfg!(target_os = "macos") && glass;
+    let families = init_statics(bar_cfg, glass);
 
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
@@ -583,7 +585,7 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
     let pill_h = (c.height - 8.0).max(14.0);
     let pill_r = pill_h / 2.0 + 4.0;
     let fade = rune::Curve::ease_in_out(if s.pill.on { PILL_FADE_IN_S } else { PILL_FADE_OUT_S });
-    let spaces = if c.use_glass() {
+    let spaces = if t.glass {
         let mut content = row()
             .key("pill-frost")
             .px(4.0)
@@ -633,9 +635,9 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
     row().w_full().h_full().justify_center().items_start().pt(PILL_PAD).child(spaces)
 }
 
-fn pill_spec(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
+fn pill_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::AnyWindowSpec> {
     let height = bar_cfg.height;
-    let families = init_statics(bar_cfg);
+    let families = init_statics(bar_cfg, glass);
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
         log::error!("no monitors found; workspace pill disabled");
