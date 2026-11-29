@@ -1,7 +1,8 @@
 # lattice
 
-A tiling window manager for Windows 11 with Hyprland-style workspaces, a glowing focus border
-and a top bar, with all of its UI drawn by [Rune](https://github.com/anomalyco/rune).
+A tiling window manager for Windows 11 (and, in preview, [macOS](#macos-preview)) with
+Hyprland-style workspaces, a glowing focus border and a bar, with all of its UI drawn by
+[Rune](https://github.com/anomalyco/rune).
 
 [Watch the 30-second teaser](docs/lattice-teaser.mp4)
 
@@ -10,9 +11,10 @@ and a top bar, with all of its UI drawn by [Rune](https://github.com/anomalyco/r
   `monocle`, chosen per workspace.
 - **Workspaces** (1–10) that span all your monitors and switch instantly. They don't use
   Windows virtual desktops, so there's no Windows animation (lattice's own is optional).
-- **Keybinds** for every action, with the Windows key as the modifier.
-- **Top bar**: workspaces with the icons of the apps on each, the focused window's title, a
-  layout button, CPU, memory, battery and the clock, in any installed font.
+- **Keybinds** for every action, with the Windows key as the modifier (Option on macOS).
+- **Bar**: workspaces with the icons of the apps on each, the focused window's title, a
+  layout button, CPU, memory, battery and the clock, in any installed font. Or a pill of
+  workspaces that shows only when you switch.
 - **Focus border**: a soft glowing frame around the focused window.
 - **App launcher** (Win+Space): a Raycast-style search over every app in the Start menu,
   Store apps included. Type a few letters, press Enter. Type `f` and a space to fuzzy-search
@@ -29,8 +31,8 @@ and a top bar, with all of its UI drawn by [Rune](https://github.com/anomalyco/r
   prints workspaces, windows and monitors as JSON, and `[[hook]]` entries run your commands
   when you switch workspace, focus or open a window, and more. See [Scripting](#scripting).
 - **Guided tour**: on the first start, a spotlight walks you over your real desktop (the bar,
-  workspaces, layouts, the launcher and its file, command and window searches) and waits for you to try each key. Replay it with
-  Win+Shift+/.
+  workspaces, layouts, the launcher and its file, command and window searches) and waits for
+  you to try each key. Replay it with Win+Shift+/.
 
 ## Install
 
@@ -53,13 +55,13 @@ appears at the bottom right of the screen, above your windows. **Ignore** hides 
 next release; **Update & restart** downloads the new installer (on macOS, the disk image),
 checks it against the SHA-256 digest GitHub publishes for it, and installs it; lattice
 restarts on the new version a few seconds later. On macOS that replaces lattice.app in
-Applications, and you allow the Accessibility permission again afterwards (see below). Nothing is downloaded until you click. Preview the notice with `lattice --update-preview`.
-**Settings > General >
-Updates** has **Check now** and turns the daily check off (`check_for_updates = false` under
-`[general]`). Only the installed copy updates itself; a build run from source never does.
+Applications, and you allow the Accessibility permission again afterwards (see below).
+Nothing is downloaded until you click. Preview the notice with `lattice --update-preview`.
+**Settings > General > Updates** has **Check now** and turns the daily check off
+(`check_for_updates = false` under `[general]`). Only the installed copy updates itself; a
+build run from source never does.
 
 ## Building from source
-
 
 ### 1. Prerequisites
 
@@ -174,8 +176,10 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
   again. The release build is signed ad hoc, so macOS drops this permission (and Screen
   Recording) with every update: the updater clears the old entries, and the new version asks
   again.
-- **Programs started from lattice** (`exec` binds, the launcher's commands) get the PATH that
-  macOS gives apps, not your shell's: use full paths for anything in Homebrew.
+- **Programs started from lattice** (`exec` binds, `[[hook]]` commands, the launcher's
+  commands) run through `/bin/sh -c` with the PATH that macOS gives apps, not your shell's:
+  use full paths for anything in Homebrew. Option+Return opens Terminal (`exec open -a
+  Terminal`).
 - **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
   The default binds use Option where Windows uses the Win key (Option+1…9 for workspaces,
   Option+Space for the launcher), so apps keep their Command shortcuts. Binds that use both
@@ -198,23 +202,28 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
 
 ## Configuration
 
-Press **Win+Alt+Comma** to open the settings window. It floats above everything and is never
-tiled, with these tabs:
+Press **Win+Alt+Comma** (Command+Option+Comma on macOS) to open the settings window. It
+floats above everything and is never tiled, with these tabs:
 
-- **General**: layouts, gaps, workspaces, animations and behavior.
-- **Bar**: what it shows, size, colors, and a font picker that lists every font installed on
-  your PC, with a live preview.
+- **General**: layouts, gaps, workspaces, animations, updates and behavior.
+- **Apps**: which workspace an app opens on (see [App workspaces](#app-workspaces)).
+- **Setups**: make, edit and restore [setups](#setups).
+- **Bar**: style (bar or pill), placement, what it shows, size, colors, and a font picker that
+  lists every installed font, with a live preview.
 - **Border**: the focus glow, with a live preview.
 - **Keybinds**: an editable list, checked as you type.
 
-Saving edits `config.toml` in place, keeping your comments, and applies immediately. Bar and
-border changes offer a **Restart lattice** button.
+Saving edits `config.toml` in place, keeping your comments, and applies immediately. Bar,
+border and `glass` changes take a restart, and offer a **Restart lattice** button.
 
-Everything lives in `%APPDATA%\lattice\config.toml`, which is written on first run. Every
-option is documented in that file, and [src/default_config.toml](src/default_config.toml) is
-the same file. **Win+Ctrl+Comma** opens it in your editor, and **Win+Shift+R** reloads it.
+Everything lives in `config.toml`, which is written on first run: `%APPDATA%\lattice\` on
+Windows, `~/.config/lattice/` on macOS, or wherever `LATTICE_CONFIG` points. Every option is
+explained in that file, with its default and the other values it takes;
+[src/default_config.toml](src/default_config.toml) is the same file. **Win+Ctrl+Comma** opens
+it in your editor, and **Win+Shift+R** reloads it. A config with an error is reported in the
+log, and lattice runs on the built-in defaults until you fix it.
 
-The log is at `%APPDATA%\lattice\lattice.log`. Set `LATTICE_LOG=debug` for more detail.
+The log is `lattice.log` beside the config. Set `LATTICE_LOG=debug` for more detail.
 
 ### Tiling styles
 
@@ -249,7 +258,7 @@ exe = "Discord.exe"
 workspace = 3
 ```
 
-Or add it on the **Apps** tab of the settings window (Win+Shift+Comma), which edits these rules
+Or add it on the **Apps** tab of the settings window (Win+Alt+Comma), which edits these rules
 for you (the program's file name, optionally text in its title, and a workspace) and leaves
 your other rules alone. The window opens on that workspace without switching you to it. Rules
 apply to new windows and to windows already open when lattice starts; when you save or reload,
@@ -384,8 +393,9 @@ and `glow_opacity`.
 ### Animations
 
 Set **Animations** to fancy or fast in the settings window (or `enabled = true` under
-`[animations]`) and windows glide instead of jumping: when you move or swap them, go fullscreen and back, and
-when the others close up around a window you minimize (or make room when it comes back).
+`[animations]`) and windows glide instead of jumping: when you move or swap them, go
+fullscreen and back, and when the others close up around a window you minimize (or make room
+when it comes back).
 Switching workspaces slides the old one off the top of every screen and the new one up from
 below; going to a lower workspace runs the other way. Two styles:
 
@@ -393,10 +403,10 @@ below; going to a lower workspace runs the other way. Two styles:
   workspaces cascade in one window after another.
 - `style = "fast"`: about half that, with a plain ease-out.
 
-Changes apply as soon as you save: no restart. The compositor does the animating, so every
-animation runs at your display's refresh rate however heavy the app: while a window animates,
-lattice makes it transparent (it keeps drawing) and Windows' own live preview of it glides
-across the screen. A window changing tiles is moved once, near the end, never step by step.
+Changes apply as soon as you save: no restart. On Windows the compositor does the animating,
+so every animation runs at your display's refresh rate however heavy the app: while a window
+animates, lattice makes it transparent (it keeps drawing) and Windows' own live preview of it
+glides across the screen. (macOS glides snapshots instead: see [macOS](#macos-preview).) A window changing tiles is moved once, near the end, never step by step.
 A window lattice can't animate this way (one running as administrator, say) just moves at
 once. Lattice opens no GPU device for any of this, and the previews show the surfaces apps
 already have; while nothing moves nothing exists, and with animations off nothing runs.
@@ -408,9 +418,10 @@ already have; while nothing moves nothing exists, and with animations off nothin
 The first time lattice starts, it dims the screen and walks you through it with a spotlight on
 the real thing: the bar, the workspace pills, the focused window, the layout button, the stats
 and the launcher. With the launcher open, it shows each of its modes in turn: apps, file search
-(`f` and a space), command mode (`>` and a space) and window search (Win+J). Steps that teach a key wait for you to press it (Win+2, Win+\\, Win+Space)
-and tick off when you do, then wait for **Next** so you can read what happened (the launcher
-step moves straight on, to point at the launcher); each also has **Next**, **Back** and **Skip tour**. **Escape ends it**
+(`f` and a space), command mode (`>` and a space) and window search (Win+J). Steps that
+teach a key wait for you to press it (Win+2, Win+\\, Win+Space) and tick off when you do,
+then wait for **Next** so you can read what happened (the launcher step moves straight on, to
+point at the launcher); each also has **Next**, **Back** and **Skip tour**. **Escape ends it**
 whatever has focus (except while the launcher is open, where Escape closes the launcher). The
 overlay never takes the keyboard from your apps, and clicks outside its card go through to the
 desktop.
@@ -620,7 +631,8 @@ run = "echo %LATTICE_EVENT% %LATTICE_EXE% >> %TEMP%\\lattice-windows.log"
 ```
 
 `on` is one event name, a list of them, or `"*"` for every event. `run` goes through
-`cmd /C`, so `%VARIABLES%`, `&&` and `>>` work. Nothing flashes up: hooks run without a
+`cmd /C`, so `%VARIABLES%`, `&&` and `>>` work (on macOS it goes through `/bin/sh -c`, so
+write `$LATTICE_WORKSPACE` instead). Nothing flashes up: hooks run without a
 console window. They run in the background, each on its own, so a slow script never holds up
 tiling; lattice doesn't wait for one to finish before starting the next. A hook gets its event
 two ways:
@@ -724,35 +736,21 @@ cargo run --bin teaser -- --out frames/ --duration 30 --fps 30 --size 1920x1080 
 The last command renders the teaser frames with Rune; `--music music.m4a` writes its
 soundtrack.
 
-| File | Role |
-|---|---|
-| `src/main.rs` | Startup, single-instance check, crash safety, CLI modes |
-| `src/ipc.rs` | `lattice msg`, `query` and `subscribe`: the `WM_COPYDATA` protocol, both ends, and the JSON state queries return |
-| `src/events.rs` | Script events: diffs WM snapshots into events, runs `[[hook]]` commands and feeds subscribers from its own thread |
-| `src/bin/lattice-console.rs` | `lattice.com`, the console front end that lets terminals wait for `lattice.exe` |
-| `src/hooks.rs` | Keyboard hook (on its own thread), WinEvent hooks, the WM thread's message loop and control window |
-| `src/wm.rs` | State machine: windows, workspaces, monitors, commands, events |
-| `src/layout.rs` | Pure layout math (unit-tested) |
-| `src/win.rs` | Win32 wrappers: window filters, DWM-aware placement, focus, monitors |
-| `src/shared.rs` | State shared between the WM thread and the Rune UI, hidden-window bookkeeping |
-| `src/bar.rs` | Rune top bar |
-| `src/border.rs` | Rune focus-border overlay |
-| `src/anim/` | Window animations: easing curves, the animator and its vsync frame clock (`mod.rs`), the live-preview overlay (`dwm.rs`), and the `--animation-preview` demo (`preview.rs`) |
-| `src/settings/` | Rune settings window (`--settings`, its own process); edits config.toml with `toml_edit`. The Setups tab is `setups/`: the editor's state (`model.rs`), the layout canvas and its drags (`canvas.rs`), the pages (`view.rs`), saving, capture and restore (`io.rs`), the add picker's programs from the launcher's catalog (`catalog.rs`), and the sample data for the `--scene setups*` previews (`samples.rs`) |
-| `src/tour/` | The guided tour (`--tour`, its own process): steps and lattice queries (`mod.rs`), spotlight and card (`view.rs`), sample-desktop preview and headless scenes (`preview.rs`) |
-| `src/icon.rs` | Extracts app icons for the bar |
-| `src/launcher/` | The app launcher, self-contained (imports nothing from the rest of lattice): fuzzy ranking and history (`rank.rs`), Start menu catalog, icons and launching (`system.rs`), window search ranking (`windows.rs`), command mode's catalog (`commands.rs`) and its power, audio and Wi-Fi actions (`control.rs`), Rune UI (`ui.rs`) |
-| `src/sysinfo.rs` | CPU, memory, battery and clock |
-| `src/config.rs` | Config file, keybind, command and hook parsing |
-| `build.rs` | Draws the app icon and embeds it in the exe |
-| `src/bin/teaser.rs` | The teaser video: Rune animation plus synthesized soundtrack |
+`bash scripts/check-platforms.sh` runs the tests, warnings as errors, and on macOS or Linux
+also type-checks the Windows build (no MSVC needed). CI runs it on Windows and macOS before
+each release, not on pull requests, so run it before opening one.
+
+Each module opens with a `//!` comment saying what it owns. The code map in
+[AGENTS.md](AGENTS.md) says where to start reading for each kind of change: threads, the
+`platform/` back ends (Win32 and macOS), commands, tiling, setups, the launcher, settings and
+the rest.
 
 ## Known limitations
 
 - The bar appears only on the primary monitor. The Windows taskbar stays.
 - A window that runs as administrator can be moved only if lattice is also elevated.
-- Resizing tiled windows with the mouse isn't supported yet: they snap back. Use Win+= and
-  Win+− instead.
+- Resizing tiled windows with the mouse isn't supported yet: they snap back. Use the `resize`
+  keys instead (Win+Shift+`,` `.` `;` `'`).
 - Setups match apps by program file name, so they can't tell apart two windows of a Store app
   (all are `ApplicationFrameHost.exe`). Monitors are numbered by position, so after you
   rearrange your displays a setup's monitor 2 may be a different screen; with fewer monitors

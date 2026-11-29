@@ -1,5 +1,5 @@
-//! Configuration: TOML at %APPDATA%\lattice\config.toml, written from the built-in default on
-//! first run. Keybinds and commands are parsed here so a bad entry is reported once, at load.
+//! Configuration: TOML at `config_path()` (%APPDATA%\lattice\config.toml on Windows,
+//! ~/.config/lattice/config.toml on macOS), written from the built-in default on first run. Keybinds and commands are parsed here so a bad entry is reported once, at load.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -13,14 +13,21 @@ const DEFAULT_CONFIG_SOURCE: &str = include_str!("default_config.toml");
 
 /// The default config for this OS: the file written on first run and the built-in fallback.
 /// On macOS every chord has `super` and `alt` swapped, so the binds sit on Option (super+1 is
-/// alt+1) and leave Command's shortcuts to apps; a chord with both stays distinct.
+/// alt+1) and leave Command's shortcuts to apps; a chord with both stays distinct. The
+/// terminal bind opens Terminal instead of Windows Terminal.
 pub fn default_config() -> &'static str {
     if cfg!(target_os = "macos") {
-        static MAC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| swap_super_alt(DEFAULT_CONFIG_SOURCE));
+        static MAC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mac_config(DEFAULT_CONFIG_SOURCE));
         &MAC
     } else {
         DEFAULT_CONFIG_SOURCE
     }
+}
+
+/// The macOS default config made from the Windows one: chords swapped, and a terminal that's
+/// there.
+fn mac_config(text: &str) -> String {
+    swap_super_alt(text).replace("\"exec wt.exe\"", "\"exec open -a Terminal\"")
 }
 
 /// `text` with `super` and `alt` swapped in every chord ("super+shift+1" -> "alt+shift+1"),
@@ -338,7 +345,7 @@ pub enum AnimStyle {
     Fast,
 }
 
-/// Window animations (see `anim.rs`). They apply on reload: no restart.
+/// Window animations (see `anim/mod.rs`). They apply on reload: no restart.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Animations {
@@ -908,7 +915,7 @@ mod tests {
 
     #[test]
     fn macos_defaults_swap_super_and_alt() {
-        let mac = swap_super_alt(DEFAULT_CONFIG_SOURCE);
+        let mac = mac_config(DEFAULT_CONFIG_SOURCE);
         #[derive(Deserialize)]
         struct OnlyKeys {
             keybinds: BTreeMap<String, String>,
@@ -918,6 +925,8 @@ mod tests {
         assert_eq!(mac["alt+1"], "workspace 1");
         assert_eq!(mac["alt+shift+1"], "move-to-workspace 1");
         assert_eq!(mac["alt+super+comma"], "settings");
+        assert_eq!(win["super+return"], "exec wt.exe");
+        assert_eq!(mac["alt+return"], "exec open -a Terminal");
         assert!(mac.keys().all(|k| !k.starts_with("super+") || k.contains("+alt")), "{mac:?}");
         // Same binds, none lost to a collision.
         let chords = |m: &BTreeMap<String, String>| m.keys().map(|k| parse_chord(k).unwrap()).collect::<HashSet<_>>();

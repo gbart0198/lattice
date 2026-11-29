@@ -1381,7 +1381,7 @@ mod tests {
         assert!(text.contains("glow_opacity = 0.7"));
         assert!(text.contains("layout = \"master\""));
         assert!(text.contains("font = \"Segoe UI\""));
-        assert!(text.contains("# Gap between tiled windows"), "comments survive");
+        assert!(text.contains("# Gaps in logical pixels: between tiled windows"), "comments survive");
         let cfg: Config = toml::from_str(&text).unwrap();
         assert_eq!((cfg.bar.position, cfg.bar.pill_position), (config::Edge::Bottom, config::Edge::Top));
         assert_eq!(cfg.bar.style, config::BAR_STYLE_PILL);

@@ -1,167 +1,243 @@
 # lattice configuration
-# Location: %APPDATA%\lattice\config.toml  (written on first run; edit freely)
-# Reload most settings with the `reload` command (default: super+shift+r).
-# Bar settings need a restart.
+#
+# Where this file lives:
+#   Windows: %APPDATA%\lattice\config.toml
+#   macOS:   ~/.config/lattice/config.toml  (or $XDG_CONFIG_HOME/lattice/config.toml)
+#   Anywhere else: set the LATTICE_CONFIG environment variable to its path.
+# lattice writes it on first run; edit it freely. The settings window (super+alt+comma) edits
+# the same file and keeps your comments. The log (lattice.log) sits beside it.
+#
+# Applying changes: the `reload` command (super+shift+r) applies everything except [bar],
+# [border] and `glass`, which take effect when lattice restarts. A setting you delete falls
+# back to the default shown here. If the file has an error, lattice logs it and runs on the
+# built-in defaults, so you never lose your keybinds to a typo.
+#
+# Sections: [general] tiling and behaviour, [bar], [border], [animations], [launcher],
+# [[rules]] per-app rules, [[hook]] scripts on events, [keybinds], [[setup]] saved setups.
 
+# =============================================================================================
+# General: tiling and behaviour
+# =============================================================================================
 [general]
-# Tiling layout for every workspace at startup. Cycle per workspace with `layout next`.
-#   "dwindle" - Hyprland-style spiral: each new window splits the remaining space in half,
-#               alternating direction along the longer side.
-#   "master"  - one large master window on the left, the rest stacked on the right.
-#   "monocle" - every window fills the whole area (only the focused one is visible).
+# Tiling layout every workspace starts with. Change one workspace's layout with `layout <name>`
+# or cycle it with `layout next` (super+backslash); a reload resets them to this.
+#   "dwindle" - each new window takes half of the space left, splitting along the longer side,
+#               so windows spiral inward (Hyprland's dwindle).
+#   "master"  - one large master window on the left; the rest stack evenly on the right.
+#   "monocle" - every window fills the whole area; only the focused one shows, and focus
+#               left/right cycles through them.
 layout = "dwindle"
 
-# Number of virtual workspaces (1-10). A workspace spans all monitors: switching changes
-# every screen at once, and each window keeps its monitor within its workspace.
+# Number of workspaces, 1-10. A workspace spans every monitor: switching changes all screens
+# at once, and each window keeps its monitor within its workspace. Bind any above 9 yourself.
 workspaces = 9
 
-# Gap between tiled windows, and between windows and the screen edge, in pixels.
+# Gaps in logical pixels: between tiled windows, and between windows and the screen edges.
 gaps_inner = 8
 gaps_outer = 10
 
-# Share of space the first window of a dwindle split gets (0.1 - 0.9).
+# dwindle: the share of each split the first window gets (0.1-0.9). `resize` moves single
+# splits away from this until the window count changes or you reload.
 split_ratio = 0.5
-# Width share of the master window in the "master" layout (0.1 - 0.9).
+# master: the master window's share of the width (0.1-0.9).
 master_ratio = 0.55
 
-# Where a new window goes in the tiling order: "after_focused" (splits the focused window,
-# like Hyprland's dwindle) or "end".
+# Where a new window goes in the tiling order:
+#   "after_focused" - right after the focused window, splitting it (as in Hyprland)
+#   "end"           - at the end of the tiling order
 new_window = "after_focused"
 
-# Float windows that can't be resized (most dialogs, splash screens, pickers).
+# Float windows that can't be resized (most dialogs, splash screens, pickers) instead of
+# tiling them. A [[rules]] entry with `float` covers resizable ones.
 float_unresizable = true
 
-# When an app activates a window that lives on a hidden workspace (e.g. you click a
-# notification), switch to that workspace.
+# When an app brings forward a window on a hidden workspace (you click its notification, say),
+# switch to that workspace. false leaves you where you are.
 follow_activation = true
 
-# Move the mouse cursor to the centre of a window focused by keyboard.
+# Move the mouse cursor to the centre of a window you focus with the keyboard.
 mouse_follows_focus = false
 
-# Look for a newer lattice on GitHub once a day; a notice at the bottom right offers it when
-# there is one. Nothing is downloaded until you click "Update & restart".
+# Once a day, ask GitHub whether a newer lattice is out. If one is, a notice at the bottom
+# right offers it; nothing downloads until you click "Update & restart". Only an installed
+# copy checks; a build run from source never does.
 check_for_updates = true
 
-# macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
-# workspace pill and launcher. Built-in default: true on macOS, false on Windows.
+# macOS only: a translucent Liquid Glass backdrop (popover vibrancy before macOS 26) behind
+# the bar, the workspace pill and the launcher. Default: true on macOS; ignored on Windows.
 # glass = true
 
+# =============================================================================================
+# Bar: workspaces, window title, stats and clock on the primary monitor
+# =============================================================================================
+# Two styles:
+#   "bar"  - a permanent bar along one edge of the primary monitor; tiling keeps that edge
+#            clear for it. Hides while a fullscreen app is in front. Default on Windows.
+#   "pill" - no permanent bar and no space kept. When you switch workspace, your workspaces
+#            fade in as a small pill near one edge, then fade out. Default on macOS, which
+#            already has a menu bar. Clicks pass through it.
+# Both use the font, colours and `app_display` below. The bar's layout button (by the CPU
+# reading) cycles the layout, and clicking a workspace switches to it.
 [bar]
+# false: no bar and no pill.
 enabled = true
-# "bar": a bar along one edge of the primary monitor, always shown.
-# "pill": no bar; your workspaces fade in as a pill at one edge of the screen when you switch
-# workspace, then fade out. The built-in default is "pill" on macOS and "bar" on Windows.
+# "bar" or "pill"; leave it commented out for this OS's default.
 # style = "bar"
-# Where the bar sits: "top" or "bottom" of the primary monitor's work area. Default: "top".
+
+# --- Bar style: placement ---
+# Edge: "top" or "bottom" of the primary monitor's work area.
 # position = "top"
-# Where the pill sits: "top" or "bottom". Default: "bottom".
-# pill_position = "bottom"
-# Bar width as a percent of the primary monitor's work area; 100 fills it.
+# Width as a percent of the work area (10-100). Tiling keeps the whole edge clear whatever
+# the width.
 width = 100
 # Where a bar narrower than the screen sits: "left", "center" or "right".
 align = "center"
-# Gap in logical pixels between the bar and its edge of the work area.
+# Gap in logical pixels between the bar and its edge (0-100).
 margin = 0
+
+# --- Pill style: placement ---
+# Edge: "top" or "bottom". "top" sits below the macOS menu bar.
+# pill_position = "bottom"
 # Where the pill sits across the screen: "left", "center" or "right".
 pill_align = "center"
-# Gap in logical pixels between the pill and its edge of the work area (up to 400).
+# Gap in logical pixels between the pill and its edge (0-400).
 pill_margin = 8
-# Space in logical pixels between the workspaces inside the pill (up to 40).
+# Space in logical pixels between the workspaces inside the pill (0-40).
 pill_gap = 6
-# Height in logical pixels (scaled by the display's DPI).
+
+# --- Look ---
+# Bar height in logical pixels (16-80; scaled by the display's DPI), and font size.
 height = 30
 font_size = 13
-# Font family for the bar: any installed font, e.g. "Segoe UI" or "JetBrains Mono".
-# Empty uses the built-in Inter.
+# Any installed font family, e.g. "Segoe UI", "SF Pro" or "JetBrains Mono". Empty uses the
+# built-in Inter. The settings window's Bar tab lists your fonts.
 font = ""
-# strftime-style tokens: %H %M %S %I %p %a %A %b %B %d %m %Y %y
-clock_format = "%a %b %d  %H:%M"
-show_title = true
-show_cpu = true
-show_memory = true
-show_battery = true
-# Show workspaces that have no windows and aren't on screen.
-show_empty_workspaces = false
-# Apps on each workspace: "icons" (app icons), "names" or "both".
-app_display = "icons"
+# Colours as "#rrggbb" or "#rrggbbaa". The defaults are Catppuccin Mocha.
+#   background - the bar          foreground - text and icons
+#   muted      - secondary text   accent     - the active workspace
+#   occupied   - workspaces that have windows
 background = "#1e1e2e"
 foreground = "#cdd6f4"
 muted = "#7f849c"
 accent = "#89b4fa"
 occupied = "#313244"
 
+# --- What it shows ---
+# Clock, strftime-style: %H %M %S (24-hour), %I %p (12-hour, AM/PM), %a %A (weekday),
+# %b %B (month name), %d %m %Y %y (day, month, year). "%I:%M %p" gives "09:41 PM".
+clock_format = "%a %b %d  %H:%M"
+# The focused window's title, and CPU, memory and battery readings (battery only on a laptop).
+show_title = true
+show_cpu = true
+show_memory = true
+show_battery = true
+# Also list workspaces that have no windows and aren't on screen.
+show_empty_workspaces = false
+# The apps on each workspace: "icons", "names" or "both".
+app_display = "icons"
+
+# =============================================================================================
+# Focus border: a glowing frame around the focused window
+# =============================================================================================
+# A transparent, click-through overlay that lattice keeps wrapped around the focused window.
 [border]
-# Glowing frame around the focused window (drawn with Rune on a click-through overlay).
 enabled = true
-# Line width and corner radius in logical pixels (Windows 11 windows have 8px corners).
+# Line width and corner radius in logical pixels. Windows 11 windows have 8 px corners; macOS
+# windows are rounder (about 10-16 px, depending on the app).
 width = 2
 radius = 8
 color = "#89b4fa"
-# Glow: blur size in logical pixels (0 = flat line) and strength (0-1).
+# The glow around the line: its blur size in logical pixels (0 draws a flat line, up to 60)
+# and its strength (0-1).
 glow = 14
 glow_opacity = 0.55
 
+# =============================================================================================
+# Animations
+# =============================================================================================
+# Off by default. When on, windows glide instead of jumping: moving and swapping them, going
+# fullscreen and back, the others closing up around a window you minimize, and workspace
+# switches (the old one slides out, the new one slides in). Applies on reload, no restart.
+# How: on Windows the compositor glides live previews of the windows, and each real window
+# moves once, so heavy apps animate as smoothly as light ones. On macOS it glides snapshots,
+# which needs the Screen Recording permission; without it, windows move instantly.
+# Preview with `lattice --animation-preview swap` (or move, workspace, fullscreen, minimize;
+# add `fast` for that style).
 [animations]
-# Animate windows: moving and swapping them, fullscreen, the others closing up around a
-# window you minimize (and making room when it comes back), and workspace switches (one slides
-# out, the next slides in). Applies as soon as you save or reload; no restart.
-# Windows' compositor animates live previews of the windows, each window moved just once, so
-# heavy apps animate as smoothly as light ones; lattice needs no GPU memory. Off, nothing runs.
 enabled = false
-#   "fancy" - about a third of a second, settling with a slight overshoot; workspaces cascade in
-#   "fast"  - about half that, a plain ease-out
+#   "fancy" - about a third of a second, settling with a slight overshoot; workspaces cascade
+#             in one window after another
+#   "fast"  - about half that, with a plain ease-out
 style = "fancy"
 
+# =============================================================================================
+# Launcher: apps, files, windows, commands and setups (super+space)
+# =============================================================================================
+# Type to fuzzy-search your apps (the Start menu's "All apps" on Windows, the Applications
+# folders on macOS); Enter opens one. Apps you open often rise to the top. A prefix and a
+# space switch what it searches; Backspace on an empty field goes back to apps. It uses the
+# bar's colours and font.
 [launcher]
-# App launcher (the `launcher` command, super+space): type to search every app in the Start
-# menu, Enter to open. It uses the bar's colours and font.
 enabled = true
-# Width in logical pixels, and how many results show at once.
+# Width in logical pixels (360-1600), and how many results show at once (1-20).
 width = 680
 max_results = 8
 
-# File search: type the prefix and a space ("f report") to search files and folders instead
-# of apps; Backspace on an empty field goes back. It uses the OS's file search when it's
-# running (voidtools Everything on Windows, https://www.voidtools.com, instant and whole-disk;
-# Spotlight on macOS), else lattice's own index.
+# --- Modes ---
+# Files and folders: "f report". It asks the OS's search when it can (voidtools Everything on
+# Windows when it's running, https://www.voidtools.com; Spotlight on macOS), else lattice's
+# own index (index_roots below).
 file_prefix = "f"
-# Window search (the `window-search` command, super+j): every open window on every workspace
-# and monitor, most recently used first; Enter switches to it. Or type this prefix and a space.
+# Open windows on every workspace and monitor, most recently used first: "w slack". The
+# `window-search` command (super+j) opens this mode directly. Enter switches to the window.
 window_prefix = "w"
-# Command mode: type this prefix and a space ("> move 3", "> sleep") to run lattice commands
-# (layouts, workspaces, float, close, reload, ...) and system ones (lock, sleep, restart,
-# shut down, sign out, audio output, Wi-Fi). Restart, shut down and sign out ask for a
-# second Enter.
+# Commands: "> move 3", "> layout mono", "> sleep". lattice's own (layouts, workspaces, float,
+# close, reload, ...), and on Windows the system's too: lock, sleep, restart, shut down, sign
+# out, audio output and Wi-Fi. Restart, shut down and sign out ask for a second Enter.
 command_prefix = ">"
-# Setups: type this word (or "setups") on its own to pick one to restore (see [[setup]]
-# below). The `setup-picker` command opens the picker directly. Empty turns the words off.
+# Setups: type this word (or "setups") on its own to pick a [[setup]] to restore. The
+# `setup-picker` command opens the picker directly. Empty turns both words off.
 setups_keyword = "workspaces"
-# Enter and Ctrl+Enter on a file, and on a folder. Actions:
-#   "open"       open with the default app (a folder: in Explorer)
-#   "reveal"     open the containing folder with the item selected
-#   "copy-path"  copy the full path to the clipboard
-#   "exec <command line>"  run it, with {path}, {dir} (the folder) and {name} filled in,
+
+# --- File search: what Enter and Ctrl+Enter do ---
+#   "open"                 open with the default app (a folder: in Explorer or Finder)
+#   "reveal"               open the containing folder with the item selected
+#   "copy-path"            copy the full path to the clipboard
+#   "exec <command line>"  run it, with {path}, {dir} (its folder) and {name} filled in,
 #                          e.g. "exec code \"{dir}\""
 file_enter = "open"
 file_ctrl_enter = "reveal"
 folder_enter = "open"
 folder_ctrl_enter = "copy-path"
-# lattice's own index (only used without Everything or Spotlight): the folders it walks in the background,
-# empty meaning your user folder, and folder names it never walks into.
+
+# --- lattice's own file index ---
+# Used only when the OS's search isn't available. It walks these folders in the background
+# (empty: your user folder) and never walks into a folder with one of these names.
 index_roots = []
 index_exclude = ["node_modules", ".git", ".svn", ".hg", "target", "__pycache__", ".venv", "venv",
                  ".cache", ".cargo", ".rustup", ".npm", ".nuget", ".gradle", ".m2", "AppData",
                  "$Recycle.Bin"]
 
-# Window rules. Every field you set must match (exe = process file name, class = window
-# class, title = substring of the title; all case-insensitive). Effects:
-#   float = true      -> managed (follows its workspace) but not tiled
-#   ignore = true     -> never touched by lattice
-#   workspace = N     -> opens on workspace N (the first matching rule with a workspace wins)
-#   repaint = true    -> force a redraw after switching to it (apps that come back black)
-# A workspace rule applies when a window opens and to windows already open when lattice
-# starts. After a reload, open windows move only if their app's workspace rule changed.
-# Rules with just exe/title + workspace are also editable on the settings window's Apps tab.
+# =============================================================================================
+# Window rules
+# =============================================================================================
+# Each [[rules]] entry matches windows on the fields you set, all of which must match:
+#   exe   - the program's file name ("Code.exe" on Windows, "Safari" on macOS)
+#   class - the window class on Windows; the window's subrole on macOS
+#   title - text anywhere in the window's title
+# All three are case-insensitive. `lattice --list` prints them for every open window.
+# Then it applies any of:
+#   float = true      managed (follows its workspace) but not tiled
+#   ignore = true     never touched by lattice
+#   workspace = N     opens on workspace N without switching you there (the first matching
+#                     rule with a workspace wins)
+#   repaint = true    force a redraw after switching to it (for apps that come back black)
+# A workspace rule applies when a window opens, and to windows already open when lattice
+# starts. After a reload, open windows move only if their app's workspace rule changed, so a
+# window you moved by hand stays put. The settings window's Apps tab edits the rules that only
+# set exe/title and a workspace, and leaves the others alone.
+#
+# The rules below are for Windows apps; on macOS they match nothing and do no harm.
 [[rules]]
 exe = "steamwebhelper.exe"   # Steam comes back black after a workspace switch without this
 repaint = true
@@ -171,7 +247,7 @@ exe = "Calculator.exe"
 float = true
 
 [[rules]]
-class = "#32770"        # standard Win32 dialog class
+class = "#32770"             # the standard Win32 dialog class
 float = true
 
 [[rules]]
@@ -187,42 +263,66 @@ float = true
 # exe = "Discord.exe"
 # workspace = 3
 
-# Hooks: run a command line when something happens. `on` is an event, a list of them, or "*".
-# Events: startup, config-reloaded, workspace-changed, layout-changed, focus-changed,
-# window-opened, window-closed, window-moved, monitor-changed, display-changed,
-# setup-restored (a setup's apps are all in place: run your dev server after "Dev").
-# The command runs through `cmd /C` with LATTICE_EVENT and LATTICE_<FIELD> environment
-# variables set, and gets the event as one line of JSON on stdin. Fields and examples are in
-# the README's "Scripting" section; `lattice msg`, `query` and `subscribe` are there too.
+# =============================================================================================
+# Hooks: run your own command when something happens
+# =============================================================================================
+# `on` is an event name, a list of them, or "*" for every event:
+#   startup, config-reloaded, workspace-changed, layout-changed, focus-changed,
+#   window-opened, window-closed, window-moved, monitor-changed, display-changed,
+#   setup-restored (a setup's apps are all in place: start your dev server after "Dev")
+# `run` goes through the shell: `cmd /C` on Windows, `/bin/sh -c` on macOS. It runs in the
+# background with no console window, and gets the event two ways: as LATTICE_EVENT and
+# LATTICE_<FIELD> environment variables (LATTICE_WORKSPACE, LATTICE_EXE, ...), and as one line
+# of JSON on stdin. The README's "Scripting" section lists every event's fields, and covers
+# `lattice msg`, `query` and `subscribe` as well. A misspelled event is logged and only that
+# hook is skipped.
 # [[hook]]
 # on = "workspace-changed"
 # run = "echo %LATTICE_PREVIOUS_WORKSPACE% to %LATTICE_WORKSPACE% >> %TEMP%\\lattice-ws.log"
+#
+# On macOS the same hook is:
+# run = "echo $LATTICE_PREVIOUS_WORKSPACE to $LATTICE_WORKSPACE >> /tmp/lattice-ws.log"
 
-# Keybinds: "<modifiers>+<key>" = "<command>"
-# Modifiers: super (Windows key), shift, ctrl, alt. On macOS super is Command and alt is Option,
-# and the default binds there use Option (Option+1 for workspace 1) so apps keep their Command keys.
-# Keys: a-z 0-9 f1-f24 return space tab escape backspace delete left right up down
-#       home end pageup pagedown insert comma period minus equal semicolon slash
-#       backslash quote grave bracketleft bracketright
+# =============================================================================================
+# Keybinds
+# =============================================================================================
+# "<modifiers>+<key>" = "<command>". Each bind needs at least one modifier. Set a bind to
+# "none" to turn it off.
+#
+# Modifiers: super, shift, ctrl, alt. On Windows super is the Windows key. On macOS super is
+# Command and alt is Option, and the defaults sit on Option (Option+1 for workspace 1), so
+# apps keep their Command shortcuts.
+# Keys: a-z 0-9 f1-f24 return space tab escape backspace delete insert home end pageup
+#       pagedown left right up down comma period minus equal semicolon slash backslash quote
+#       grave bracketleft bracketright
 #
 # Commands:
-#   focus left|right|up|down          move-window left|right|up|down (swap / move to monitor)
-#   workspace N|next|prev             move-to-workspace N|next|prev   (window follows you)
-#   move-to-workspace-silent N        (window goes, you stay)
-#   focus-monitor next|prev           move-to-monitor next|prev
-#   layout dwindle|master|monocle|next
-#   resize left|right|up|down [amount]  expand the focused window that way (amount: share of
-#                                     the split, default 0.05). At the screen edge on that
-#                                     side, its opposite edge moves that way instead (shrinks).
-#                                     dwindle: the nearest split on that side; master:
-#                                     left/right move the master edge, up/down do nothing.
+#   focus left|right|up|down            focus the window that way (crosses monitors)
+#   move-window left|right|up|down      swap the window that way, or move it to that monitor
+#   workspace N|next|prev               switch workspace
+#   move-to-workspace N|next|prev       move the window there and follow it
+#   move-to-workspace-silent N|next|prev  move the window there and stay
+#   focus-monitor next|prev             focus the next monitor
+#   move-to-monitor next|prev           move the window to the next monitor
+#   layout dwindle|master|monocle|next  set or cycle this workspace's layout
+#   resize left|right|up|down [amount]  grow the window that way by moving the split on that
+#                                       side (amount: share of the split, default 0.05). At
+#                                       the screen edge it shrinks instead. master: left/right
+#                                       move the master edge, up/down do nothing.
 #   toggle-float   toggle-fullscreen   close
-#   retile   reload   quit   exec <command line>
-#   launcher (show/hide the app launcher)
-#   window-search (search open windows on every workspace; Enter switches to one)
-#   settings (open the settings window)   open-config (open this file in an editor)
-#   tour (replay the guided tour of lattice; Escape ends it)
-# Setting a key to "none" disables it. On Windows, Win+L (lock) can't be overridden by any app.
+#   retile         re-tile every window
+#   reload         reload this file
+#   quit           quit lattice, giving every window back
+#   exec <command line>   start a program (through the shell on macOS)
+#   launcher       show or hide the launcher
+#   window-search  the launcher, searching open windows
+#   setup-picker   the launcher's setup picker
+#   restore-setup <name>   restore a [[setup]] (a setup's own `key` does this too)
+#   settings       open the settings window
+#   open-config    open this file in its default app
+#   tour           replay the guided tour (Escape ends it)
+#
+# On Windows, Win+L always locks the PC: no program can take it over.
 [keybinds]
 "super+left" = "focus left"
 "super+down" = "focus down"
@@ -281,6 +381,7 @@ float = true
 "super+q" = "close"
 "super+w" = "close"
 
+# Your terminal: Windows Terminal on Windows, Terminal on macOS.
 "super+return" = "exec wt.exe"
 "super+shift+r" = "reload"
 "super+shift+e" = "quit"
@@ -288,16 +389,30 @@ float = true
 "super+ctrl+comma" = "open-config"
 "super+shift+slash" = "tour"
 
-# Setups: a named set of apps, the workspaces they go on, and each workspace's layout.
-# Restoring one moves the apps that are open into place, starts the ones that aren't (with
-# `run`, or the exe), and switches to its first workspace. Restore it with its `key`,
-# `lattice msg restore-setup Dev` (add --wait to return once its apps are in place), or by
-# typing "workspaces" in the launcher. The settings
-# window's Setups tab edits them with a drag-and-drop layout editor. Each [[setup.workspace]]
-# is one monitor of a workspace: `monitor` counts from the left (from 1), and none is the
-# primary; `monitors` says how many the setup is for. A monitor that isn't connected puts its
-# apps on the primary. Apps tile in `apps` order; `splits` (dwindle) and `master_ratio`
-# (master) are optional.
+# =============================================================================================
+# Setups: a named set of apps, the workspaces they go on, and how each one is laid out
+# =============================================================================================
+# Restoring a setup moves the apps that are open into place, starts the ones that aren't, gives
+# each workspace its layout and split sizes, and switches to its first workspace. Apps it
+# starts take their spot when their window opens, for up to a minute.
+# Restore one with its `key`, by typing "workspaces" in the launcher, with the `setup-picker`
+# command, or from a script: `lattice msg restore-setup Dev` (add --wait to return once every
+# app is in place). The settings window's Setups tab makes and edits them in a drag-and-drop
+# layout editor, and can save the windows you have open as a setup.
+#
+# [[setup]]
+#   name      - what you restore it by (any case)
+#   key       - optional chord that restores it; it wins over a keybind on the same chord
+#   monitors  - how many monitors it's laid out for (default: the highest `monitor` below)
+# [[setup.workspace]] - one monitor of one workspace:
+#   number        - the workspace, from 1
+#   monitor       - counted from 1, from the left; leave it out for the primary monitor. Apps
+#                   for a monitor that isn't connected go on the primary.
+#   layout        - "dwindle", "master" or "monocle" (default: [general] layout)
+#   splits        - dwindle's split ratios, in order (default: split_ratio)
+#   master_ratio  - master's column share (default: [general] master_ratio)
+#   apps          - in tiling order: `exe` is matched against open windows, and `run` is the
+#                   command line that starts it (default: the exe)
 # [[setup]]
 # name = "Dev"
 # key = "super+alt+1"
