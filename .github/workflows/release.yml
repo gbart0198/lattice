@@ -12,7 +12,12 @@ permissions:
   contents: write
 
 jobs:
+  # Tests and the platform check (check.yml) must pass before any installer is built.
+  check:
+    uses: ./.github/workflows/check.yml
+
   windows:
+    needs: check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +39,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: check
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

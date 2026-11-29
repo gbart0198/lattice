@@ -44,7 +44,8 @@ fails otherwise. A new OS call needs a function in both back ends.
 Unit tests sit in each module's `mod tests`; `ipc.rs` `tests::sample()` is a ready-made
 `State` for event and query tests. `bash scripts/check-platforms.sh` runs them on the host and
 also `cargo check`s Windows from macOS or Linux (no MSVC needed: `scripts/msvc-stub.sh` stands
-in for the C tools, nothing links); CI runs it on Windows and macOS.
+in for the C tools, nothing links). CI runs it on Windows and macOS before each release, not on
+pull requests, so run it locally before opening one.
 
 ## Testing changes in a real lattice
 

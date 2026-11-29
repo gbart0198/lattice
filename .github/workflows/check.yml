@@ -1,11 +1,10 @@
-# Every push and pull request: lattice builds and passes its tests on Windows and macOS, and
-# Win32 stays inside the platform/windows/ folders (scripts/check-platforms.sh).
+# Before every release (called from release.yml) or by hand: lattice builds and passes its
+# tests on Windows and macOS, and Win32 stays inside the platform/windows/ folders
+# (scripts/check-platforms.sh). It doesn't run on pushes or pull requests.
 name: check
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 jobs:
