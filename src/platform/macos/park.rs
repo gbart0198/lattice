@@ -127,25 +127,34 @@ pub struct Screens<'a> {
     pub tol: i32,
 }
 
+/// Whether `p` was parked too recently to tell anything from where it is. `drift` then says
+/// `Stay` whatever the frames, so a caller may skip asking for them and call `settle`.
+pub fn settling(p: &Parked, now: Instant) -> bool {
+    now.saturating_duration_since(p.written) < SETTLE
+}
+
+/// What `drift` does to a window that's `settling`: nothing, apart from forgetting where it
+/// was sighted.
+pub fn settle(p: &mut Parked) -> Drift {
+    p.sighted = None;
+    Drift::Stay
+}
+
 /// `server`: the window server's frame, None when it isn't on screen. `ax`: the Accessibility
 /// frame. Counts re-parks that stuck on `p`.
 pub fn drift(p: &mut Parked, server: Option<Rect>, ax: Option<Rect>, frontmost: bool, now: Instant, s: Screens) -> Drift {
     let Screens { displays, inset, tol } = s;
-    let settling = now.saturating_duration_since(p.written) < SETTLE;
+    // Right after a park the window server may still report where it was, or the app may
+    // still be sliding it there.
+    if settling(p, now) {
+        return settle(p);
+    }
     let Some(server) = server.filter(|s| shows_on(*s, displays, inset)) else {
         p.sighted = None;
         // Only a window that stayed parked past the settling time ends a fight.
-        if !settling {
-            p.reparks = 0;
-        }
+        p.reparks = 0;
         return Drift::Stay;
     };
-    // Right after a park the window server may still report where it was, or the app may
-    // still be sliding it there.
-    if settling {
-        p.sighted = None;
-        return Drift::Stay;
-    }
     // Mission Control shows parked windows as on-screen thumbnails, much smaller, while their
     // Accessibility position stays parked.
     if server.w < p.home.w - tol && server.h < p.home.h - tol && ax.is_some_and(|a| !displays.iter().any(|d| holds_centre(*d, a))) {
@@ -350,6 +359,25 @@ mod tests {
         let mut p = parked(t);
         assert_eq!(settled(&mut p, WIN, false, t), Drift::Stay);
         assert_eq!(settled(&mut p, WIN.offset(300, 0), false, t), Drift::Stay);
+    }
+
+    #[test]
+    fn settling_needs_no_frames() {
+        // `heal_parked` skips reading frames while `settling` and calls `settle` instead: the
+        // same as `drift` with any frames at all.
+        let t = Instant::now();
+        let sighted = Some((WIN, t));
+        for server in [None, Some(SPOT), Some(WIN)] {
+            for front in [false, true] {
+                let mut by_drift = Parked { reparks: 2, sighted, ..parked(t) };
+                let mut by_settle = by_drift;
+                assert!(settling(&by_drift, t + SETTLE / 2));
+                let d = drift(&mut by_drift, server, server, front, t + SETTLE / 2, SCREENS);
+                assert_eq!(d, settle(&mut by_settle));
+                assert_eq!(by_drift, by_settle);
+            }
+        }
+        assert!(!settling(&parked(t), t + SETTLE));
     }
 
     #[test]

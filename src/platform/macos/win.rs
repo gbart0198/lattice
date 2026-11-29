@@ -675,6 +675,14 @@ pub(super) fn heal_parked(seen: &[(WindowId, i32, Option<Rect>)], only: Option<W
     let front = apps::frontmost();
     let now = Instant::now();
     for id in ids {
+        // Its own park's move echoing back (an `AXWindowMoved` right after `hide`): nothing to
+        // learn yet, so the window server isn't asked, which can take a frame.
+        if let Some(p) = lock(&HIDDEN).get_mut(&id)
+            && park::settling(p, now)
+        {
+            park::settle(p);
+            continue;
+        }
         let Some((el, pid)) = entry(id) else { continue };
         let server = match only {
             Some(_) => server_frame(id),

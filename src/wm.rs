@@ -1968,9 +1968,11 @@ impl Wm {
                 apps: ws.windows.iter().filter_map(|h| self.windows.get(h)).map(|w| shared::AppInfo { name: w.name.clone(), icon: w.icon.clone() }).collect(),
             })
             .collect();
-        let title = self.focused_window().and_then(|h| self.windows.get(&h)).map(|w| w.title.clone()).unwrap_or_default();
+        // One question to the OS (a few round trips to the app in front on macOS), not two.
+        let focused = self.focused_window();
+        let title = focused.and_then(|h| self.windows.get(&h)).map(|w| w.title.clone()).unwrap_or_default();
         let layout = self.workspaces[self.active].layout.name();
-        shared::set_focus_state(self.focused_window(), self.active, layout_code(layout));
+        shared::set_focus_state(focused, self.active, layout_code(layout));
         shared::publish(BarModel { workspaces, title, layout: layout.to_string() });
     }
 
