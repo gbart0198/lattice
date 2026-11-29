@@ -102,7 +102,7 @@ fn list() {
     }
 }
 
-fn bar_preview(bar_cfg: config::Bar) {
+fn bar_preview(bar_cfg: config::Bar, glass: bool) {
     // Real icons from system executables, so the preview shows what the bar will.
     let apps = |a: &[&str]| {
         a.iter()
@@ -127,7 +127,7 @@ fn bar_preview(bar_cfg: config::Bar) {
             .nth(1)
             .unwrap_or_else(|| "dwindle".into()),
     });
-    bar::run(bar_cfg);
+    bar::run(bar_cfg, glass);
 }
 
 /// The launcher's options from lattice's config: it wears the bar's colours and font.
@@ -136,12 +136,13 @@ fn launcher_options(cfg: &config::Config) -> launcher::Options {
     let pick = |set: &str, default: &str| bar::color(set, bar::color(default, rune::Color::default()));
     launcher::Options {
         style: launcher::Style {
-            background: pick(&bar.background, &fallback.background),
+            background: pick(&bar.background, &fallback.background).alpha(1.0),
             surface: pick(&bar.occupied, &fallback.occupied),
             foreground: pick(&bar.foreground, &fallback.foreground),
             muted: pick(&bar.muted, &fallback.muted),
             accent: pick(&bar.accent, &fallback.accent),
         },
+        glass: cfg.general.use_glass(),
         families: bar::font_families(&bar.font),
         width: cfg.launcher.width,
         max_results: cfg.launcher.max_results,
@@ -304,7 +305,8 @@ fn main() {
         return;
     }
     if has("--bar-preview") {
-        bar_preview(config::load().bar);
+        let cfg = config::load();
+        bar_preview(cfg.bar, cfg.general.use_glass());
         return;
     }
     if has("--update-preview") {
@@ -359,6 +361,7 @@ fn main() {
     let cfg = config::load();
     log::info!("config: {}", config::config_path().display());
     let bar_cfg = cfg.bar.clone();
+    let glass = cfg.general.use_glass();
     let launcher_opts = cfg.launcher.enabled.then(|| launcher_options(&cfg));
     let toast_opts = launcher_options(&cfg);
 
@@ -374,7 +377,7 @@ fn main() {
 
     // The focus border belongs to the WM thread; Rune runs the bar and the launcher, in one
     // event loop on this thread.
-    let mut windows: Vec<rune::AnyWindowSpec> = bar::window(bar_cfg).into_iter().collect();
+    let mut windows: Vec<rune::AnyWindowSpec> = bar::window(bar_cfg, glass).into_iter().collect();
     if let Some(opts) = launcher_opts {
         windows.push(launcher::window(opts));
     }

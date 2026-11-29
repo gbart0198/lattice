@@ -70,6 +70,8 @@ pub struct Style {
 
 pub struct Options {
     pub style: Style,
+    /// macOS only: Liquid Glass backdrop behind the launcher.
+    pub glass: bool,
     /// Rune's (sans, mono) font family lists.
     pub families: (&'static str, &'static str),
     /// Window width in logical pixels.
@@ -223,7 +225,11 @@ static REVEALING: AtomicBool = AtomicBool::new(false);
 pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let (jobs, rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    ui::set_style(opts.style, opts.max_results);
+    let glass = cfg!(target_os = "macos") && opts.glass;
+    if glass {
+        log::info!("launcher surface: macOS glass");
+    }
+    ui::set_style(opts.style, opts.max_results, glass);
     let history = rank::History::load(opts.data_dir.join("launcher-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(opts.data_dir.join("launcher-file-history.tsv"))));
     let (searcher, search_rx) = files::searcher();
@@ -281,18 +287,26 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let options = WindowOptions {
         visible: false,
         borderless: true,
+        transparent: glass,
         always_on_top: true,
         resizable: false,
         min_size: Some((0.0, 0.0)),
-        // Opaque on purpose: Rune paints opaque windows on the CPU, and a transparent one
-        // would start a GPU device (tens of MB) for a search box. DWM rounds the corners.
+        // Opaque on purpose by default on Windows: Rune paints opaque windows on the CPU, and
+        // a transparent one would start a GPU device (tens of MB) for a search box.
         ..Default::default()
     }
     .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true))
     // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
     // it) to the front, so Escape hands the keys straight back.
     // Pop-up menu level: above the focus border (floating) and the bar (status).
-    .macos(|m| m.nonactivating_panel(true).level(101));
+    .macos(move |m| {
+        let m = m.nonactivating_panel(true).level(101);
+        if glass {
+            m.corner_radius(ui::GLASS_RADIUS).shadow(true)
+        } else {
+            m
+        }
+    });
     WindowSpec::from_app("launcher", app).configured_options(options).into()
 }
 
@@ -301,7 +315,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
 pub fn preview(opts: Options) {
     let (jobs, _rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    ui::set_style(opts.style, opts.max_results);
+    ui::set_style(opts.style, opts.max_results, false);
     let history = rank::History::load(std::env::temp_dir().join("lattice-preview-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(std::env::temp_dir().join("lattice-preview-files.tsv"))));
     let (searcher, _search_rx) = files::searcher();

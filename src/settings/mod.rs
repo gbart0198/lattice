@@ -88,6 +88,7 @@ struct S {
     muted: TextEdit,
     accent: TextEdit,
     occupied: TextEdit,
+    glass: bool,
     // [border]
     border_enabled: bool,
     border_width: f32,
@@ -182,6 +183,7 @@ fn init() -> S {
         muted: TextEdit::new(b.muted.clone()),
         accent: TextEdit::new(b.accent.clone()),
         occupied: TextEdit::new(b.occupied.clone()),
+        glass: g.glass,
         border_enabled: br.enabled,
         border_width: br.width,
         border_radius: br.radius,
@@ -210,12 +212,12 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu, s.show_memory,
         s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text, s.muted.text,
-        s.accent.text, s.occupied.text, s.border_enabled, s.border_width, s.border_radius, s.border_color.text,
-        s.glow, s.glow_opacity, 0
+        s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
+        s.border_color.text, s.glow, s.glow_opacity, 0
     )
 }
 
@@ -396,6 +398,9 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "general", "follow_activation", s.follow_activation);
     set(&mut doc, "general", "mouse_follows_focus", s.mouse_follows_focus);
     set(&mut doc, "general", "check_for_updates", s.check_updates);
+    if cfg!(target_os = "macos") {
+        set(&mut doc, "general", "glass", s.glass);
+    }
 
     set(&mut doc, "animations", "enabled", s.anim_enabled);
     set(&mut doc, "animations", "style", ANIM_STYLES[s.anim_style]);
@@ -602,7 +607,7 @@ fn count(v: f32) -> String {
 }
 
 fn general_tab(s: &S, p: &P) -> Vec<El> {
-    vec![
+    let mut sections = vec![
         section(p, "layout-sec", "Tiling", vec![
             choice(p, "layout", "Layout", None, &LAYOUTS, s.layout, |s| &mut s.layout),
             choice(p, "new-window", "New windows go", None, &["after focused", "at the end"], s.new_window, |s| &mut s.new_window),
@@ -618,11 +623,24 @@ fn general_tab(s: &S, p: &P) -> Vec<El> {
             toggle(p, "float-unres", "Float dialogs and fixed-size windows", None, s.float_unresizable, |s| &mut s.float_unresizable),
             toggle(p, "mouse-follow", "Mouse follows focus", None, s.mouse_follows_focus, |s| &mut s.mouse_follows_focus),
         ]),
-        section(p, "update-sec", "", vec![
-            update_row(s, p),
-            toggle(p, "check-updates", "Check for updates daily", None, s.check_updates, |s| &mut s.check_updates),
-        ]),
-    ]
+    ];
+    if cfg!(target_os = "macos") {
+        sections.push(section(p, "display-sec", "Display", vec![
+            toggle(
+                p,
+                "display-glass",
+                "Liquid Glass",
+                Some("Translucent glass behind the bar, workspace pill and launcher (restart required)"),
+                s.glass,
+                |s| &mut s.glass,
+            ),
+        ]));
+    }
+    sections.push(section(p, "update-sec", "", vec![
+        update_row(s, p),
+        toggle(p, "check-updates", "Check for updates daily", None, s.check_updates, |s| &mut s.check_updates),
+    ]));
+    sections
 }
 
 /// Off, or a style: one picker for `animations.enabled` and `animations.style`.
@@ -806,18 +824,22 @@ fn bar_preview(s: &S, p: &P) -> El {
         stats = stats.child(stat("BAT", "80%"));
     }
     stats = stats.child(text("16:20").font(font(650.0)).color(fg));
-    let bar = row()
+    let preview_glass = cfg!(target_os = "macos") && s.glass;
+    let mut bar = row()
         .w_full()
         .h(h)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(radius::MD)
-        .fill(bg)
+        .fill(if preview_glass { bg.alpha(0.65) } else { bg })
         .opacity(if s.bar_enabled { 1.0 } else { 0.4 })
         .child(spaces)
         .child(text(title).grow(1.0).shrink().truncate().align(rune::Align::Center).font(font(500.0)).color(fg))
         .child(stats);
+    if preview_glass {
+        bar = bar.border(1.0, fg.alpha(0.14));
+    }
     row().key("bar-preview").px(space::S3).py(space::S3).child(bar)
 }
 

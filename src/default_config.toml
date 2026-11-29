@@ -42,6 +42,10 @@ mouse_follows_focus = false
 # there is one. Nothing is downloaded until you click "Update & restart".
 check_for_updates = true
 
+# macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
+# workspace pill and launcher. Built-in default: true on macOS, false on Windows.
+# glass = true
+
 [bar]
 enabled = true
 # "bar": a bar across the top of the primary monitor, always shown.
