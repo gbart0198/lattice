@@ -839,7 +839,9 @@ mod tests {
         assert_eq!(parse_command("window-search"), Ok(Some(Command::WindowSearch)));
         assert_eq!(parse_command("windows"), Ok(Some(Command::WindowSearch)));
         let cfg = Config::default();
-        assert_eq!(build_keymap(&cfg).get(&parse_chord("super+j").unwrap()), Some(&Command::WindowSearch));
+        // macOS's defaults are on Option (`default_config`).
+        let chord = if cfg!(target_os = "macos") { "alt+j" } else { "super+j" };
+        assert_eq!(build_keymap(&cfg).get(&parse_chord(chord).unwrap()), Some(&Command::WindowSearch));
     }
 
     #[test]
