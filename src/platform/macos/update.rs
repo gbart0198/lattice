@@ -1,5 +1,6 @@
-//! Where an installed lattice lives on macOS: nowhere yet (no app bundle or installer), so a
-//! macOS build never offers to update itself.
+//! Where an installed lattice lives on macOS. lattice.app (installer/macos/) has no updater
+//! yet: the release only offers the Windows installer, so a macOS build never offers to update
+//! itself.
 
 use std::path::PathBuf;
 

@@ -149,14 +149,30 @@ schtasks /Create /TN lattice /TR "\"$env:LOCALAPPDATA\Programs\lattice\lattice.e
 ## macOS (preview)
 
 lattice also runs on macOS, from the same code. It's early: it tiles, follows windows as they
-open and close, takes keybinds and answers `lattice msg/query/subscribe`, but there's no
-installer or app bundle yet. Build it with `cargo build --release` and run
-`target/release/lattice`.
+open and close, takes keybinds and answers `lattice msg/query/subscribe`.
+
+**Install**: download `lattice-<version>-macos.dmg` from the
+[latest release](https://github.com/gbart0198/lattice/releases/latest) (Apple silicon and
+Intel), open it and drag lattice into Applications. The app isn't notarized yet, so the first
+time, right-click it in Applications and choose **Open** (or run
+`xattr -dr com.apple.quarantine /Applications/lattice.app`). To start it when you log in,
+add it under System Settings → General → Login Items. For `lattice msg` in a terminal, link
+the binary onto your PATH:
+
+```sh
+sudo ln -sf /Applications/lattice.app/Contents/MacOS/lattice /usr/local/bin/lattice
+```
+
+To build the disk image yourself, run `installer/macos/build.sh`. Or skip the app: build with
+`cargo build --release` and run `target/release/lattice`.
 
 - **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
   first start macOS asks you to allow it in System Settings → Privacy & Security →
-  Accessibility (for the binary, or for the terminal you start it from). Start lattice again
-  afterwards.
+  Accessibility (for lattice.app, or for the terminal you start the binary from). Start
+  lattice again afterwards. The release build is signed ad hoc, so macOS forgets this
+  permission when you update: remove lattice from the list and allow it again.
+- **Programs started from lattice** (`exec` binds, the launcher's commands) get the PATH that
+  macOS gives apps, not your shell's: use full paths for anything in Homebrew.
 - **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
   The default binds take Command+1…9, Command+Space and the rest from apps (and Spotlight) while
   lattice runs. Rebind them in the config if you'd rather keep those.
@@ -171,7 +187,7 @@ installer or app bundle yet. Build it with `cargo build --release` and run
   windows). Without it, windows move instantly. Core Animation plays each glide, at the
   display's refresh rate. While a window glides, the real one waits out of sight in a corner,
   and a window that redraws mid-glide shows its new content only when it lands.
-- **Not there yet**: command mode's system commands, an app bundle and updates. Only windows
+- **Not there yet**: command mode's system commands and updates. Only windows
   on the current Space are managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration

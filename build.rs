@@ -1,14 +1,21 @@
-//! Draws lattice's app icon (the dwindle tiles) at several sizes, packs them into an .ico and
-//! embeds it in the executable, so Explorer, the Start menu and Task Manager show it.
+//! Draws lattice's app icon (the dwindle tiles) at several sizes. On Windows it packs them into
+//! an .ico and embeds it in the executable, so Explorer, the Start menu and Task Manager show
+//! it. On macOS it writes them as `OUT_DIR/lattice.iconset`, which installer/macos/build.sh
+//! turns into the app bundle's .icns.
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => embed_ico(&out),
+        Ok("macos") => write_iconset(&out),
+        _ => {}
+    }
+}
+
+fn embed_ico(out: &std::path::Path) {
     let ico = out.join("lattice.ico");
     std::fs::write(&ico, make_ico(&[16, 24, 32, 48, 64, 256])).unwrap();
     let rc = out.join("lattice.rc");
@@ -100,6 +107,71 @@ fn render(n: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The PNGs `iconutil -c icns` wants: each point size at 1x and 2x.
+fn write_iconset(out: &std::path::Path) {
+    let dir = out.join("lattice.iconset");
+    std::fs::create_dir_all(&dir).unwrap();
+    for pt in [16u32, 32, 128, 256, 512] {
+        for (scale, suffix) in [(1, ""), (2, "@2x")] {
+            let n = pt * scale;
+            std::fs::write(dir.join(format!("icon_{pt}x{pt}{suffix}.png")), make_png(n, &render(n))).unwrap();
+        }
+    }
+}
+
+/// A PNG of the `n` x `n` BGRA pixels from `render`: 8-bit RGBA, deflate "stored" blocks (no
+/// compression, so no zlib needed; iconutil compresses the .icns itself).
+fn make_png(n: u32, bgra: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(bgra.len() + n as usize);
+    for row in bgra.chunks_exact(n as usize * 4) {
+        raw.push(0); // filter: none
+        for p in row.chunks_exact(4) {
+            raw.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(0xffff).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push((i + 1 == blocks.len()) as u8);
+        let len = b.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&n.to_be_bytes());
+    ihdr.extend_from_slice(&n.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bits, RGBA, deflate, no filter, no interlace
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", ihdr.as_slice()), (b"IDAT", z.as_slice()), (b"IEND", &[][..])] {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = png.len();
+        png.extend_from_slice(kind);
+        png.extend_from_slice(data);
+        let crc = crc32(&png[start..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+    }
+    png
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &x in bytes {
+        c ^= x as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
 }
 
 /// An .ico with one 32-bit BMP image per size.

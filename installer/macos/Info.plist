@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- lattice.app's Info.plist. installer/macos/build.sh fills in @VERSION@. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>lattice</string>
+	<key>CFBundleDisplayName</key>
+	<string>lattice</string>
+	<!-- Never change it: macOS keys the Accessibility and Screen Recording permissions on it. -->
+	<key>CFBundleIdentifier</key>
+	<string>io.github.gbart0198.lattice</string>
+	<key>CFBundleExecutable</key>
+	<string>lattice</string>
+	<key>CFBundleIconFile</key>
+	<string>lattice</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<!-- No Dock icon or menu bar: lattice is an accessory app (platform/macos/mod.rs start_alone). -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT License</string>
+</dict>
+</plist>

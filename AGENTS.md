@@ -38,6 +38,7 @@ fails otherwise. A new OS call needs a function in both back ends.
 | Settings window | `settings/` (separate process, `--settings`; edits config.toml with `toml_edit`); the Setups tab in `settings/setups/` (`model.rs` state, `canvas.rs` canvas and drags, `view.rs` pages, `catalog.rs` the add picker's programs, `io.rs` save/capture/restore, `samples.rs` `--scene setups*` data) |
 | Tour, focus border, updates | `tour/` (asks lattice through `platform/windows/control.rs`), `border.rs` + `platform/windows/border.rs`, `update.rs` + `update_toast.rs` |
 | CLI entry for terminals | `bin/lattice-console.rs` (builds `lattice.com`) |
+| Installers and releases | `installer/build.ps1` + `lattice.iss` (Windows setup exe); `installer/macos/build.sh` + `Info.plist` (lattice.app in a .dmg; the icon comes from `build.rs`); `.github/workflows/release.yml` builds both on a `v*` tag |
 | User docs | `README.md`: command table under "Scripting", hook events table, "How workspaces work" |
 
 Unit tests sit in each module's `mod tests`; `ipc.rs` `tests::sample()` is a ready-made
