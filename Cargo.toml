@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-version = "0.18.0"
+version = "0.18.1"
 edition = "2024"
 default-run = "lattice"
 description = "A tiling window manager for Windows 11 with Hyprland-style workspaces and a Rune top bar"
@@ -22,7 +22,10 @@ toml_edit = "0.22"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 log = "0.4"
-ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }
+ureq = { version = "3", default-features = false, features = [
+    "native-tls-no-default",
+    "json",
+] }
 serde_json = "1"
 sha2 = "0.11"
 
@@ -69,8 +72,32 @@ features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSDictionary", "NSValue", "NSGeometry", "NSURL", "NSBundle", "NSObject", "NSNotification"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSScreen", "NSWorkspace", "NSRunningApplication", "NSImage", "NSWindow", "NSResponder", "NSView", "NSColor", "NSGraphics", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+    "NSDictionary",
+    "NSValue",
+    "NSGeometry",
+    "NSURL",
+    "NSBundle",
+    "NSObject",
+    "NSNotification",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "NSScreen",
+    "NSWorkspace",
+    "NSRunningApplication",
+    "NSImage",
+    "NSWindow",
+    "NSResponder",
+    "NSView",
+    "NSColor",
+    "NSGraphics",
+    "NSApplication",
+] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "d37ff4664f4116fa7161daf5202e0c0ecb8c0d1e" }
