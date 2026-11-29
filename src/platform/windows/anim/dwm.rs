@@ -24,6 +24,9 @@ use crate::platform::win::{self, Faded, Hwnd};
 #[derive(Default)]
 pub struct Dwm {
     overlay: Option<(HWND, Rect)>,
+    /// The workspace pill (`bar.style = "pill"`), when lattice has one: the overlay stays just
+    /// below it, so windows sliding in never cover it.
+    pill: Option<HWND>,
     /// Previews that exist, so `idle` and drop can clean up.
     thumbs: HashSet<Thumb>,
 }
@@ -85,8 +88,51 @@ impl Dwm {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             self.overlay = Some((hwnd, area));
         }
+        self.pill = pill_window();
         self.overlay
     }
+
+    /// Keeps the overlay over every other window but the workspace pill. Other always-on-top
+    /// windows (the bar, the focus border, an app's) can be raised over it mid-animation. A
+    /// cheap check; the order rarely changes.
+    fn keep_on_top(&self, overlay: HWND) {
+        unsafe {
+            let top = GetTopWindow(None).ok();
+            match self.pill.filter(|&p| IsWindowVisible(p).as_bool()) {
+                Some(pill) if top == Some(pill) => {
+                    if GetWindow(pill, GW_HWNDNEXT).ok() != Some(overlay) {
+                        let _ = SetWindowPos(overlay, Some(pill), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
+                Some(pill) => {
+                    let _ = SetWindowPos(overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    // The pill belongs to the main thread: posted, so this thread never waits on it.
+                    let _ = SetWindowPos(
+                        pill,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    );
+                }
+                None if top != Some(overlay) => {
+                    let _ = SetWindowPos(overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// This process's workspace pill window, if it has one.
+fn pill_window() -> Option<HWND> {
+    let title = windows::core::HSTRING::from(crate::bar::PILL_TITLE);
+    let hwnd = unsafe { FindWindowW(None, &title) }.ok()?;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid == std::process::id()).then_some(hwnd)
 }
 
 impl Backend for Dwm {
@@ -111,13 +157,7 @@ impl Backend for Dwm {
 
     fn show(&mut self, t: Thumb, at: Rect, clip: Option<Rect>) {
         let Some((overlay, origin)) = self.overlay else { return };
-        // Other always-on-top windows (the bar, the focus border, an app's) can be raised over
-        // it mid-animation: keep it the topmost window. A cheap check; it rarely moves.
-        unsafe {
-            if GetTopWindow(None).ok() != Some(overlay) {
-                let _ = SetWindowPos(overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-        }
+        self.keep_on_top(overlay);
         let Ok(size) = (unsafe { DwmQueryThumbnailSourceSize(t) }) else { return };
         // The source is the window's visible frame (no invisible resize borders), the same
         // rect lattice tiles by, so `at` maps onto it directly.
