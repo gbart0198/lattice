@@ -367,7 +367,8 @@ space kept for it moves with it. `pill_position` does the same for the pill: `"t
 The bar fills the work area's width by default. Set `width` (a percent) to make it narrower,
 `align` (`"left"`, `"center"` or `"right"`) to choose where it sits, and `margin` to keep it off
 its edge. Tiling still keeps the whole edge clear, whatever the bar's width. The pill follows
-`pill_align` and `pill_margin` the same way.
+`pill_align` and `pill_margin` the same way, and `pill_gap` sets the space between the
+workspaces inside it.
 
 On macOS, `glass = true` under `[general]` (the default on macOS) gives the bar, workspace
 pill and launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26); set
