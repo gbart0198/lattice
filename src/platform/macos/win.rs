@@ -43,20 +43,45 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Says (once) what to do when lattice may not use Accessibility. Asks macOS to prompt for it.
+/// Run from lattice.app (where an update lands without the permission), lattice restarts
+/// itself once it's allowed.
 pub(super) fn ensure_trusted() -> bool {
     static ASKED: Once = Once::new();
     let mut ok = true;
     ASKED.call_once(|| {
         ok = ax::trusted(true);
         if !ok {
-            let msg = "lattice needs the Accessibility permission to move and focus windows. Allow it in System Settings > \
-                       Privacy & Security > Accessibility (add the lattice binary, or the terminal you run it from), then \
-                       start lattice again.";
+            let bundle = super::update::running_bundle();
+            let then = if bundle.is_some() { "lattice restarts by itself once you do." } else { "then start lattice again." };
+            let msg = format!(
+                "lattice needs the Accessibility permission to move and focus windows. Allow it in System Settings > \
+                 Privacy & Security > Accessibility (add the lattice binary, or the terminal you run it from); {then}"
+            );
             log::error!("macOS: {msg}");
             eprintln!("lattice: {msg}");
+            if let Some(bundle) = bundle {
+                restart_when_trusted(bundle);
+            }
         }
     });
     ok && ax::trusted(false)
+}
+
+/// Watches for the Accessibility permission and restarts lattice when it arrives: the keyboard
+/// tap and the window observers are only set up at start.
+fn restart_when_trusted(bundle: std::path::PathBuf) {
+    let watch = move || {
+        while !ax::trusted(false) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        log::info!("macOS: Accessibility allowed; restarting lattice");
+        if let Err(e) = super::update::relaunch(&bundle) {
+            log::error!("macOS: {e}; start lattice again yourself");
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("lattice-trust-watch".into()).spawn(watch) {
+        log::warn!("macOS: couldn't watch for the Accessibility permission: {e}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

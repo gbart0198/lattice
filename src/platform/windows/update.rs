@@ -1,7 +1,7 @@
 //! Where the installer put lattice on Windows, so `update::installed` knows this copy is the one
-//! to update.
+//! to update, and running a downloaded installer over it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{HSTRING, w};
@@ -17,6 +17,23 @@ pub fn install_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(l).join(r"Programs\lattice"));
     }
     dirs
+}
+
+/// The release asset for `version` ("x.y.z"): the setup exe (installer/build.ps1).
+pub fn asset_name(version: &str) -> String {
+    format!("lattice-setup-{version}.exe")
+}
+
+/// Starts the installer: no wizard, a progress window, and lattice restarted at the end
+/// (`/UPDATE`, see installer/lattice.iss). The installer closes this lattice cleanly itself.
+pub fn install(installer: &Path, _version: &str) -> Result<(), String> {
+    let log = installer.with_file_name("install.log");
+    std::process::Command::new(installer)
+        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/UPDATE"])
+        .arg(format!("/LOG={}", log.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("couldn't start the installer: {e}"))
 }
 
 fn install_location() -> Option<PathBuf> {

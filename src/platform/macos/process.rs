@@ -14,9 +14,14 @@ pub fn restore_hidden_on_console_close() {}
 /// Holds a single-instance lock for as long as it lives (or forever, `std::mem::forget`).
 pub struct InstanceLock(#[allow(dead_code)] Option<std::fs::File>);
 
+/// The file behind the lock called `name`; the process holding the lock has it open.
+pub fn instance_lock_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{name}.lock"))
+}
+
 /// The lock called `name`, or None when another process holds it.
 pub fn single_instance(name: &str) -> Option<InstanceLock> {
-    let path = std::env::temp_dir().join(format!("{name}.lock"));
+    let path = instance_lock_path(name);
     let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path) {
         Ok(f) => f,
         Err(e) => {

@@ -31,6 +31,10 @@ mod wm;
 
 use platform::{process, win};
 
+/// The window manager's single-instance lock (`process::single_instance`). The macOS updater
+/// waits for it to go free before it opens the new lattice.
+pub const WM_INSTANCE: &str = "lattice-window-manager";
+
 const HELP: &str = "lattice - tiling window manager for Windows 11
 
 USAGE: lattice [--list | --bar-preview | --settings | --tour | --animation-preview SCENE | --help]
@@ -334,7 +338,7 @@ fn main() {
         border::preview(config::load().border);
         return;
     }
-    let Some(guard) = process::single_instance("lattice-window-manager") else {
+    let Some(guard) = process::single_instance(WM_INSTANCE) else {
         log::error!("lattice is already running");
         return;
     };

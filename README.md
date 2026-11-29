@@ -50,9 +50,10 @@ Silent install for scripts: `lattice-setup-<version>.exe /VERYSILENT /TASKS=auto
 
 Once a day lattice asks GitHub whether a newer release is out. If one is, a small notice
 appears at the bottom right of the screen, above your windows. **Ignore** hides it until the
-next release; **Update & restart** downloads the new installer, checks it against the
-SHA-256 digest GitHub publishes for it, and runs it; lattice restarts on the new
-version a few seconds later. Nothing is downloaded until you click. Preview the notice with `lattice --update-preview`.
+next release; **Update & restart** downloads the new installer (on macOS, the disk image),
+checks it against the SHA-256 digest GitHub publishes for it, and installs it; lattice
+restarts on the new version a few seconds later. On macOS that replaces lattice.app in
+Applications, and you allow the Accessibility permission again afterwards (see below). Nothing is downloaded until you click. Preview the notice with `lattice --update-preview`.
 **Settings > General >
 Updates** has **Check now** and turns the daily check off (`check_for_updates = false` under
 `[general]`). Only the installed copy updates itself; a build run from source never does.
@@ -168,9 +169,11 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
 
 - **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
   first start macOS asks you to allow it in System Settings → Privacy & Security →
-  Accessibility (for lattice.app, or for the terminal you start the binary from). Start
-  lattice again afterwards. The release build is signed ad hoc, so macOS forgets this
-  permission when you update: remove lattice from the list and allow it again.
+  Accessibility (for lattice.app, or for the terminal you start the binary from). lattice.app
+  restarts by itself once you allow it; a binary started from a terminal needs starting
+  again. The release build is signed ad hoc, so macOS drops this permission (and Screen
+  Recording) with every update: the updater clears the old entries, and the new version asks
+  again.
 - **Programs started from lattice** (`exec` binds, the launcher's commands) get the PATH that
   macOS gives apps, not your shell's: use full paths for anything in Homebrew.
 - **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
@@ -190,7 +193,7 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
   windows). Without it, windows move instantly. Core Animation plays each glide, at the
   display's refresh rate. While a window glides, the real one waits out of sight in a corner,
   and a window that redraws mid-glide shows its new content only when it lands.
-- **Not there yet**: command mode's system commands and updates. Only windows
+- **Not there yet**: command mode's system commands. Only windows
   on the current Space are managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration
