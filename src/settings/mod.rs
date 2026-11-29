@@ -91,6 +91,7 @@ struct S {
     /// The pill's alignment (index into `ALIGNS`) and margin from its edge.
     pill_align: usize,
     pill_margin: f32,
+    pill_gap: f32,
     font_size: f32,
     /// Bar font family; empty = built-in Inter.
     font: String,
@@ -210,6 +211,7 @@ fn init() -> S {
         bar_margin: b.margin,
         pill_align: align_idx(b.pill_align),
         pill_margin: b.pill_margin,
+        pill_gap: b.pill_gap,
         font_size: b.font_size,
         font: b.font.trim().to_string(),
         font_picker: rune_kit::ComboboxState::default(),
@@ -254,10 +256,11 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_style, s.bar_position, s.pill_position, s.bar_width, s.bar_align, s.bar_margin,
-        s.pill_align, s.pill_margin, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu,
+        s.pill_align, s.pill_margin, s.pill_gap, s.bar_height, s.font_size, s.clock_format.text, s.show_title,
+        s.show_cpu,
         s.show_memory, s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text,
         s.muted.text, s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
         s.border_color.text, s.glow, s.glow_opacity
@@ -457,6 +460,7 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "bar", "margin", s.bar_margin.round() as i64);
     set(&mut doc, "bar", "pill_align", ALIGNS[s.pill_align]);
     set(&mut doc, "bar", "pill_margin", s.pill_margin.round() as i64);
+    set(&mut doc, "bar", "pill_gap", s.pill_gap.round() as i64);
     set(&mut doc, "bar", "height", s.bar_height.round() as i64);
     set(&mut doc, "bar", "font_size", s.font_size.round() as i64);
     set(&mut doc, "bar", "font", s.font.as_str());
@@ -846,6 +850,7 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
     if pill {
         rows.push(choice(p, "pill-align", "Alignment", None, &ALIGNS, s.pill_align, |s| &mut s.pill_align));
         rows.push(slider(p, "pill-margin", "Margin", s.pill_margin, 0.0, config::PILL_MARGIN_MAX, 1.0, px, |s| &mut s.pill_margin));
+        rows.push(slider(p, "pill-gap", "Workspace spacing", s.pill_gap, 0.0, config::PILL_GAP_MAX, 1.0, px, |s| &mut s.pill_gap));
     } else {
         rows.push(slider(p, "bar-w", "Width", s.bar_width, 10.0, 100.0, 5.0, percent, |s| &mut s.bar_width));
         if s.bar_width < 100.0 {
@@ -1344,6 +1349,7 @@ mod tests {
         assert_eq!((s.bar_position, s.pill_position), (0, 1), "defaults: bar at the top, pill at the bottom");
         assert_eq!((s.bar_width, s.bar_align, s.bar_margin), (100.0, 1, 0.0));
         assert_eq!((s.pill_align, s.pill_margin), (1, 8.0));
+        assert_eq!(s.pill_gap, 6.0);
         assert_eq!(s.bar_style, idx(&STYLES, &Config::default().bar.style));
         // Animations apply on reload: turning them on asks for no restart.
         s.anim_enabled = true;
@@ -1366,6 +1372,7 @@ mod tests {
         s.bar_margin = 12.0;
         s.pill_align = 0;
         s.pill_margin = 4.0;
+        s.pill_gap = 12.0;
         s.binds.push(Bind { id: 999, chord: TextEdit::new("super+shift+t"), command: TextEdit::new("exec wt.exe") });
         save(&mut s).expect("save");
 
@@ -1380,6 +1387,7 @@ mod tests {
         assert_eq!(cfg.bar.style, config::BAR_STYLE_PILL);
         assert_eq!((cfg.bar.width, cfg.bar.align, cfg.bar.margin), (60.0, config::Align::Right, 12.0));
         assert_eq!((cfg.bar.pill_align, cfg.bar.pill_margin), (config::Align::Left, 4.0));
+        assert_eq!(cfg.bar.pill_gap, 12.0);
         assert_eq!(cfg.keybinds.len(), before + 1);
         assert_eq!(cfg.keybinds["super+shift+t"], "exec wt.exe");
         assert!(s.restart_needed, "border change needs a restart");

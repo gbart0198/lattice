@@ -173,6 +173,8 @@ pub struct Bar {
     pub pill_align: Align,
     /// Gap in logical pixels between the pill and its edge of the work area.
     pub pill_margin: f32,
+    /// Space in logical pixels between the workspaces inside the pill.
+    pub pill_gap: f32,
     pub height: f32,
     pub font_size: f32,
     /// Font family for the bar (any installed font); empty uses the built-in Inter.
@@ -197,6 +199,8 @@ pub const BAR_STYLE_PILL: &str = "pill";
 /// The most `pill_margin` can be, in logical pixels: enough to float the pill well up the
 /// screen, since it keeps no space and covers nothing for long.
 pub const PILL_MARGIN_MAX: f32 = 400.0;
+/// The most `pill_gap` can be, in logical pixels: well apart, while the pill stays one piece.
+pub const PILL_GAP_MAX: f32 = 40.0;
 
 impl Bar {
     /// The bar is a pill that only shows on a workspace change (`style = "pill"`).
@@ -245,6 +249,7 @@ impl Bar {
         self.width = self.width.clamp(10.0, 100.0);
         self.margin = self.margin.clamp(0.0, 100.0);
         self.pill_margin = self.pill_margin.clamp(0.0, PILL_MARGIN_MAX);
+        self.pill_gap = self.pill_gap.clamp(0.0, PILL_GAP_MAX);
     }
 
     /// The area windows tile in on a monitor: `work`, minus the bar's band on the primary,
@@ -275,6 +280,7 @@ impl Default for Bar {
             margin: 0.0,
             pill_align: Align::Center,
             pill_margin: 8.0,
+            pill_gap: 6.0,
             height: 30.0,
             font_size: 13.0,
             font: String::new(),
@@ -997,13 +1003,15 @@ mod tests {
         assert_eq!((b.position, b.pill_position), (Edge::Top, Edge::Bottom));
         assert_eq!((b.width, b.align, b.margin), (100.0, Align::Center, 0.0));
         assert_eq!((b.pill_align, b.pill_margin), (Align::Center, 8.0));
+        assert_eq!(b.pill_gap, 6.0);
         let cfg = toml::from_str::<Config>(
-            "[bar]\nposition = \"bottom\"\npill_position = \"top\"\nwidth = 60\nalign = \"right\"\nmargin = 12\npill_align = \"left\"\npill_margin = 4",
+            "[bar]\nposition = \"bottom\"\npill_position = \"top\"\nwidth = 60\nalign = \"right\"\nmargin = 12\npill_align = \"left\"\npill_margin = 4\npill_gap = 10",
         )
         .unwrap();
         assert_eq!((cfg.bar.position, cfg.bar.pill_position), (Edge::Bottom, Edge::Top));
         assert_eq!((cfg.bar.width, cfg.bar.align, cfg.bar.margin), (60.0, Align::Right, 12.0));
         assert_eq!((cfg.bar.pill_align, cfg.bar.pill_margin), (Align::Left, 4.0));
+        assert_eq!(cfg.bar.pill_gap, 10.0);
         assert!(toml::from_str::<Config>("[bar]\nposition = \"left\"").is_err());
         assert!(toml::from_str::<Config>("[bar]\nalign = \"middle\"").is_err());
         assert!(toml::from_str::<Config>("[bar]\npill_align = \"top\"").is_err());
@@ -1012,6 +1020,7 @@ mod tests {
         assert_eq!((plain.bar.position, plain.bar.pill_position), (Edge::Top, Edge::Bottom));
         assert_eq!((plain.bar.width, plain.bar.align, plain.bar.margin), (100.0, Align::Center, 0.0));
         assert_eq!((plain.bar.pill_align, plain.bar.pill_margin), (Align::Center, 8.0));
+        assert_eq!(plain.bar.pill_gap, 6.0);
     }
 
     #[test]
@@ -1023,6 +1032,15 @@ mod tests {
         let mut b = Bar { pill_margin: 200.0, ..Bar::default() };
         b.clamp();
         assert_eq!(b.pill_margin, 200.0);
+        let mut b = Bar { pill_gap: 900.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!(b.pill_gap, PILL_GAP_MAX);
+        let mut b = Bar { pill_gap: -4.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!(b.pill_gap, 0.0);
+        let mut b = Bar { pill_gap: 20.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!(b.pill_gap, 20.0);
         let mut b = Bar { height: 100.0, width: 200.0, margin: 300.0, ..Bar::default() };
         b.clamp();
         assert_eq!((b.height, b.width, b.margin), (80.0, 100.0, 100.0));

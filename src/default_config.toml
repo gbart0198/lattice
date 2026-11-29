@@ -66,6 +66,8 @@ margin = 0
 pill_align = "center"
 # Gap in logical pixels between the pill and its edge of the work area (up to 400).
 pill_margin = 8
+# Space in logical pixels between the workspaces inside the pill (up to 40).
+pill_gap = 6
 # Height in logical pixels (scaled by the display's DPI).
 height = 30
 font_size = 13
