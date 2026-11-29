@@ -70,16 +70,17 @@ pub(super) struct Screen {
     pub(super) area: Rect,
 }
 
-/// The monitors, left to right as lattice numbers them, and which is the primary. The bar is
-/// on the primary only, so its tiling area starts below it.
+/// The monitors, left to right as lattice numbers them, and which is the primary. Only the
+/// primary keeps a strip for the bar, along the edge the config picks, so its tiling area
+/// matches the window manager's.
 fn screens(cfg: &config::Config) -> (Vec<Screen>, usize) {
     let monitors = crate::platform::win::monitors();
     let primary = monitors.iter().position(|m| m.primary).unwrap_or(0);
     let screens: Vec<Screen> = monitors
         .iter()
         .map(|m| {
-            let bar = if m.primary && cfg.bar.enabled { (cfg.bar.height * m.scale).round() as i32 } else { 0 };
-            Screen { area: Rect::new(m.work.x, m.work.y + bar, m.work.w.max(1), (m.work.h - bar).max(1)) }
+            let a = cfg.bar.tiling_area(m.work, m.scale, m.primary);
+            Screen { area: Rect::new(a.x, a.y, a.w.max(1), a.h.max(1)) }
         })
         .collect();
     if screens.is_empty() { (vec![Screen { area: Rect::new(0, 0, 1920, 1040) }], 0) } else { (screens, primary) }

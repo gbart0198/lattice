@@ -354,9 +354,20 @@ to another window.
 
 Set `style = "pill"` under `[bar]` to swap the bar for a pill (the default on macOS). There's
 no permanent bar and no space is kept for one. When you switch workspace, your workspaces fade
-in as a pill at the top of the primary monitor (below the menu bar on macOS) and fade out about
-a second later. The pill uses the bar's colours, font and `app_display`. Clicks pass through
-it. `style = "bar"` brings the permanent bar back.
+in as a pill near an edge of the primary monitor (the bottom by default; `pill_position = "top"`
+puts it below the macOS menu bar) and fade out about a second later. The pill uses the bar's
+colours, font and `app_display`. Clicks pass through it. `style = "bar"` brings the permanent
+bar back.
+
+The bar sits at the top of the primary monitor's work area by default; set `position = "bottom"`
+under `[bar]` to put it along the bottom instead. The bar is the same height either way, and the
+space kept for it moves with it. `pill_position` does the same for the pill: `"top"` or
+`"bottom"`.
+
+The bar fills the work area's width by default. Set `width` (a percent) to make it narrower,
+`align` (`"left"`, `"center"` or `"right"`) to choose where it sits, and `margin` to keep it off
+its edge. Tiling still keeps the whole edge clear, whatever the bar's width. The pill follows
+`pill_align` and `pill_margin` the same way.
 
 On macOS, `glass = true` under `[general]` (the default on macOS) gives the bar, workspace
 pill and launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26); set

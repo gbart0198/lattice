@@ -48,10 +48,24 @@ check_for_updates = true
 
 [bar]
 enabled = true
-# "bar": a bar across the top of the primary monitor, always shown.
-# "pill": no bar; your workspaces fade in as a pill at the top of the screen when you switch
+# "bar": a bar along one edge of the primary monitor, always shown.
+# "pill": no bar; your workspaces fade in as a pill at one edge of the screen when you switch
 # workspace, then fade out. The built-in default is "pill" on macOS and "bar" on Windows.
 # style = "bar"
+# Where the bar sits: "top" or "bottom" of the primary monitor's work area. Default: "top".
+# position = "top"
+# Where the pill sits: "top" or "bottom". Default: "bottom".
+# pill_position = "bottom"
+# Bar width as a percent of the primary monitor's work area; 100 fills it.
+width = 100
+# Where a bar narrower than the screen sits: "left", "center" or "right".
+align = "center"
+# Gap in logical pixels between the bar and its edge of the work area.
+margin = 0
+# Where the pill sits across the screen: "left", "center" or "right".
+pill_align = "center"
+# Gap in logical pixels between the pill and its edge of the work area (up to 400).
+pill_margin = 8
 # Height in logical pixels (scaled by the display's DPI).
 height = 30
 font_size = 13

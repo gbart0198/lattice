@@ -42,8 +42,8 @@ fn card_width(s: &Tour) -> f32 {
     if s.step == 0 || s.step + 1 == STEPS.len() { CARD_W_WIDE } else { CARD_W }
 }
 
-/// Below the target when it fits (the bar's parts are at the top), else above it, else inside
-/// it near its bottom (a window that fills the screen); centred when there's no target.
+/// Below the target when it fits (a bar at the top), else above it (a bar at the bottom), else
+/// inside it near its bottom (a window that fills the screen); centred when there's no target.
 pub fn card_rect(s: &Tour) -> R {
     let (sw, sh) = (s.screen.w, s.screen.h);
     let w = card_width(s);

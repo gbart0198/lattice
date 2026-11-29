@@ -440,7 +440,6 @@ fn init_statics(bar_cfg: config::Bar, glass: bool) -> (&'static str, &'static st
 fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>> {
     let height = bar_cfg.height;
     let glass = cfg!(target_os = "macos") && glass;
-    let families = init_statics(bar_cfg, glass);
 
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
@@ -448,9 +447,13 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
         return None;
     };
     let work = primary.work;
-    let _ = ORIGIN.set((work.x, work.y, primary.scale));
-    let phys_h = (height * primary.scale).round() as u32;
-    log::info!("bar at ({}, {}) {}x{} (scale {})", work.x, work.y, work.w, phys_h, primary.scale);
+    let Some(strip) = bar_cfg.strip(work, primary.scale) else {
+        log::error!("no strip for the bar; bar disabled");
+        return None;
+    };
+    let families = init_statics(bar_cfg, glass);
+    let _ = ORIGIN.set((strip.x, strip.y, primary.scale));
+    log::info!("bar at ({}, {}) {}x{} (scale {})", strip.x, strip.y, strip.w, strip.h, primary.scale);
     if glass {
         log::info!("bar surface: macOS glass");
     }
@@ -460,8 +463,8 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
         transparent: glass,
         always_on_top: true,
         resizable: false,
-        position: Some((work.x, work.y)),
-        physical_size: Some((work.w as u32, phys_h)),
+        position: Some((strip.x, strip.y)),
+        physical_size: Some((strip.w as u32, strip.h as u32)),
         min_size: Some((0.0, 0.0)),
         ..Default::default()
     };
@@ -470,7 +473,7 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
         poll: Some(poll),
         min_size: Some((1.0, 1.0)),
         families,
-        ..AppSpec::new("lattice-bar", (work.w as f32 / primary.scale, height), init, view)
+        ..AppSpec::new("lattice-bar", (strip.w as f32 / primary.scale, height), init, view)
     })
     .window_options(options)
     .windows_window(WindowsWindowOptions::default().tool_window(true).no_activate(true))
@@ -491,18 +494,18 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
 
 // ---------------------------------------------------------------------------------------------
 // Pill style (`bar.style = "pill"`): no permanent bar. The workspaces show as a floating pill at
-// the top of the primary monitor, fading in when the focused workspace changes and out again
-// after a moment. The pill is a click-through Rune overlay with the bar's state, theme and
-// workspace pills; its host app has no window of its own.
+// the top or bottom of the primary monitor (`pill_position`), fading in when the focused
+// workspace changes and out again after a moment. The pill is a click-through Rune overlay with
+// the bar's state, theme and workspace pills; its host app has no window of its own.
 
 /// How long the pill takes to fade in and out, and how long it stays after the last change.
 const PILL_FADE_IN_S: f32 = 0.12;
 const PILL_FADE_OUT_S: f32 = 0.35;
 const PILL_HOLD_S: f64 = 0.9;
-/// Gap between the top of the work area (below the macOS menu bar) and the pill, in points.
-const PILL_MARGIN: f32 = 8.0;
 /// Room around the pill inside its overlay for the shadow, in points.
 const PILL_PAD: f32 = 12.0;
+/// Extra height in the pill's overlay, on the side away from the pill's edge, in points.
+const PILL_SLACK: f32 = 8.0;
 
 static PILL: OnceLock<rune::OverlayHandle<State>> = OnceLock::new();
 
@@ -631,25 +634,44 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
         }
         spaces
     };
-    // The root stays clear: only the pill draws.
-    row().w_full().h_full().justify_center().items_start().pt(PILL_PAD).child(spaces)
+    // The root stays clear: only the pill draws, pinned to its edge of the overlay and to its
+    // alignment along it.
+    let root = row().w_full().h_full().px(c.pill_margin);
+    let root = match c.pill_align {
+        config::Align::Left => root.justify_start(),
+        config::Align::Center => root.justify_center(),
+        config::Align::Right => root.justify_end(),
+    };
+    // Top-anchored for both edges: with `items_end`, Rune's glass material (macOS) draws nothing.
+    let root = match c.edge() {
+        config::Edge::Top => root.items_start().pt(PILL_PAD),
+        config::Edge::Bottom => root.items_start().pt(PILL_PAD + PILL_SLACK),
+    };
+    root.child(spaces)
 }
 
 fn pill_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::AnyWindowSpec> {
     let height = bar_cfg.height;
+    let (edge, align, margin) = (bar_cfg.edge(), bar_cfg.pill_align, bar_cfg.pill_margin);
     let families = init_statics(bar_cfg, glass);
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
         log::error!("no monitors found; workspace pill disabled");
         return None;
     };
-    // A strip as wide as the work area, just below its top edge (the menu bar on macOS); the
-    // pill is centred in it and the rest stays transparent and click-through.
+    // A strip as wide as the work area, beside its top or bottom edge (the menu bar on macOS is
+    // at the top); the pill is placed in it by `pill_align` and the rest stays transparent and
+    // click-through.
     let pt = |px: i32| px as f32 / primary.scale;
-    let (w, h) = (pt(primary.work.w), height + 2.0 * PILL_PAD + 8.0);
+    let (w, h) = (pt(primary.work.w), height + 2.0 * PILL_PAD + PILL_SLACK);
     let x = pt(primary.work.x - primary.rect.x);
-    let y = pt(primary.work.y - primary.rect.y) + PILL_MARGIN - PILL_PAD;
-    log::info!("workspace pill: {w}x{h} at ({x}, {y}) on the primary monitor");
+    let top = pt(primary.work.y - primary.rect.y);
+    let y = match edge {
+        config::Edge::Top => top + margin - PILL_PAD,
+        // The pill sits PILL_PAD above the overlay's bottom edge.
+        config::Edge::Bottom => top + pt(primary.work.h) - margin - h + PILL_PAD,
+    };
+    log::info!("workspace pill: {w}x{h} at ({x}, {y}) on the primary monitor, {align:?}");
 
     let mut app = App::new(AppSpec::<()> { families, ..AppSpec::new("lattice-bar", (1.0, 1.0), || (), |_, _| el()) })
         .windowless()
