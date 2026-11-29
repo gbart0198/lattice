@@ -19,8 +19,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
-    Color, Cx, El, Image, ImageCache, Key, KeyEvent, Shape, Span, SurfaceFit, TextEdit, TextStyle, Tx, canvas, col, el, row,
-    spacer, text, text_input,
+    Color, Cx, El, Image, ImageCache, Key, KeyEvent, Shape, Span, SurfaceFit, SystemMaterial, TextEdit, TextStyle, Tx, canvas, col, el,
+    row, spacer, text, text_input,
 };
 
 use super::commands::{self, CommandOptions, Entry, Snapshot};
@@ -39,10 +39,14 @@ const ICON: f32 = 28.0;
 /// Decoded icons kept beyond the ones on screen.
 const ICON_CACHE: usize = 64;
 
-static STYLE: OnceLock<(Style, usize)> = OnceLock::new();
+pub(super) const GLASS_RADIUS: f32 = 16.0;
+const GLASS_LAUNCHER_ALPHA: f32 = 0.58;
+const GLASS_RIM_ALPHA: f32 = 0.14;
 
-pub fn set_style(style: Style, max_results: usize) {
-    let _ = STYLE.set((style, max_results.clamp(1, 20)));
+static STYLE: OnceLock<(Style, usize, bool)> = OnceLock::new();
+
+pub fn set_style(style: Style, max_results: usize, glass: bool) {
+    let _ = STYLE.set((style, max_results.clamp(1, 20), glass));
 }
 
 pub fn style() -> &'static Style {
@@ -51,6 +55,24 @@ pub fn style() -> &'static Style {
 
 pub(super) fn max_results() -> usize {
     STYLE.get().map_or(8, |s| s.1)
+}
+
+fn glass() -> bool {
+    STYLE.get().is_some_and(|s| s.2)
+}
+
+fn row_fill(on: bool, t: &Style) -> Color {
+    if !on {
+        Color::TRANSPARENT
+    } else if glass() {
+        t.surface.alpha(0.55)
+    } else {
+        t.surface
+    }
+}
+
+fn chip_fill(t: &Style) -> Color {
+    if glass() { t.surface.alpha(0.55) } else { t.surface }
 }
 
 /// The window height that fits `rows` results.
@@ -732,15 +754,33 @@ fn build(s: &State, _cx: &mut Cx<State>) -> El {
         results(s, t)
     };
 
-    col()
+    let content = col()
         .w_full()
         .h_full()
-        .fill(t.background)
         .child(header)
         .child(hairline(t))
         .child(body)
         .child(hairline(t))
-        .child(footer(s, t))
+        .child(footer(s, t));
+    if glass() {
+        let frosted = content
+            .key("launcher-frost")
+            .radius(GLASS_RADIUS)
+            .continuous_corners()
+            .clip_rounded(GLASS_RADIUS)
+            .fill(t.background.alpha(GLASS_LAUNCHER_ALPHA))
+            .border(1.0, t.foreground.alpha(GLASS_RIM_ALPHA));
+        el().key("launcher-card")
+            .w_full()
+            .h_full()
+            .radius(GLASS_RADIUS)
+            .continuous_corners()
+            .system_material(SystemMaterial::Glass)
+            .fill(t.background)
+            .child(frosted)
+    } else {
+        content.fill(t.background)
+    }
 }
 
 fn results(s: &State, t: &Style) -> El {
@@ -867,7 +907,7 @@ fn window_row(s: &State, i: usize, hit: &WindowHit, monitors: bool, t: &Style) -
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, icon_id.as_deref().unwrap_or(""), initial, t))
@@ -927,7 +967,7 @@ fn command_row(s: &State, i: usize, entry: &Entry, positions: &[usize], t: &Styl
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, "", initial, t))
@@ -980,11 +1020,12 @@ fn thumb(th: &super::SetupThumb, on: bool, t: &Style) -> El {
     let mut screen = el().size(THUMB_W, THUMB_H);
     for r in &tb.screens {
         // A pixel between monitors.
+        let screen_fill = t.background.mix(t.surface, if on { 0.2 } else { 0.6 });
         screen = screen.child(
             el().absolute(ox + r[0] * bw, oy + r[1] * bh)
                 .size((r[2] * bw - 1.0).max(2.0), (r[3] * bh).max(2.0))
                 .radius(4.0)
-                .fill(t.background.mix(t.surface, if on { 0.2 } else { 0.6 }))
+                .fill(if glass() { screen_fill.alpha(0.70) } else { screen_fill })
                 .border(1.0, t.muted.alpha(if on { 0.45 } else { 0.25 })),
         );
     }
@@ -1001,7 +1042,7 @@ fn thumb(th: &super::SetupThumb, on: bool, t: &Style) -> El {
         .px(3.0)
         .radius(4.0)
         .center()
-        .fill(t.background)
+        .fill(if glass() { t.background.alpha(0.70) } else { t.background })
         .child(text(th.number.to_string()).font(TextStyle::new(9.5, 700.0)).color(t.foreground.alpha(0.85)));
     el().size(THUMB_W + 4.0, THUMB_H + 4.0).child(el().absolute(0.0, 0.0).child(screen)).child(el().absolute(THUMB_W - 9.0, THUMB_H - 9.0).child(badge))
 }
@@ -1045,7 +1086,7 @@ fn setup_row(s: &State, i: usize, entry: &SetupEntry, positions: &[usize], t: &S
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(thumbs)
@@ -1071,7 +1112,7 @@ fn key_caps(chord: &str, t: &Style) -> El {
                 .px(6.0)
                 .radius(5.0)
                 .center()
-                .fill(t.surface)
+                .fill(chip_fill(t))
                 .child(text(label).font(TextStyle::new(11.5, 600.0)).color(t.muted)),
         )
     })
@@ -1129,7 +1170,7 @@ fn file_row(s: &State, i: usize, hit: &FileHit, t: &Style) -> El {
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, &hit.path, initial, t))
@@ -1178,7 +1219,7 @@ fn result_row(s: &State, i: usize, hit: &Hit, t: &Style) -> El {
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.launch(i, tx))
         .child(icon_or_tile(s, &app.id, app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), t))
@@ -1255,7 +1296,7 @@ fn footer(s: &State, t: &Style) -> El {
         .h(FOOTER)
         .px(16.0)
         .center_y()
-        .fill(t.background.mix(t.surface, 0.35))
+        .fill(if glass() { t.surface.alpha(0.25) } else { t.background.mix(t.surface, 0.35) })
         .child(brand)
         .child(spacer())
         .child(hints)
@@ -1271,7 +1312,7 @@ fn hint(label: &str, keys: &[&str], t: &Style) -> El {
                 .px(6.0)
                 .radius(5.0)
                 .center()
-                .fill(t.surface)
+                .fill(chip_fill(t))
                 .child(text(k.to_string()).font(TextStyle::new(11.5, 600.0)).color(t.muted)),
         )
     });
@@ -1312,7 +1353,7 @@ fn command_glyph(c: Color) -> El {
 }
 
 fn hairline(t: &Style) -> El {
-    el().w_full().h(1.0).fill(t.surface.alpha(0.8))
+    el().w_full().h(1.0).fill(if glass() { t.foreground.alpha(0.10) } else { t.surface.alpha(0.8) })
 }
 
 /// A magnifying glass: a ring and a handle at 45 degrees.

@@ -132,12 +132,13 @@ fn launcher_options(cfg: &config::Config) -> launcher::Options {
     let pick = |set: &str, default: &str| bar::color(set, bar::color(default, rune::Color::default()));
     launcher::Options {
         style: launcher::Style {
-            background: pick(&bar.background, &fallback.background),
+            background: pick(&bar.background, &fallback.background).alpha(1.0),
             surface: pick(&bar.occupied, &fallback.occupied),
             foreground: pick(&bar.foreground, &fallback.foreground),
             muted: pick(&bar.muted, &fallback.muted),
             accent: pick(&bar.accent, &fallback.accent),
         },
+        glass: cfg.bar.use_glass(),
         families: bar::font_families(&bar.font),
         width: cfg.launcher.width,
         max_results: cfg.launcher.max_results,

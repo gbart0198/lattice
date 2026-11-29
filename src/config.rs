@@ -148,6 +148,9 @@ pub struct Bar {
     pub muted: String,
     pub accent: String,
     pub occupied: String,
+    /// macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
+    /// workspace pill and launcher. Default: `true` on macOS, `false` on Windows.
+    pub glass: bool,
 }
 
 pub const BAR_STYLE_BAR: &str = "bar";
@@ -162,6 +165,11 @@ impl Bar {
     /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
     pub fn reserves_space(&self) -> bool {
         self.enabled && !self.is_pill()
+    }
+
+    /// Whether the macOS glass backdrop is active for the bar, pill and launcher.
+    pub fn use_glass(&self) -> bool {
+        cfg!(target_os = "macos") && self.glass
     }
 }
 
@@ -186,6 +194,7 @@ impl Default for Bar {
             muted: "#7f849c".into(),
             accent: "#89b4fa".into(),
             occupied: "#313244".into(),
+            glass: cfg!(target_os = "macos"),
         }
     }
 }
@@ -980,5 +989,20 @@ mod tests {
         assert_eq!(rule_workspace(&rules, "Discord.exe", "Chrome_WidgetWin_1", "#general - Discord"), Some(3));
         assert_eq!(rule_workspace(&rules, "Discord.exe", "x", "Discord Updater"), Some(5));
         assert_eq!(rule_workspace(&rules, "notepad.exe", "x", "y"), None);
+    }
+
+    #[test]
+    fn bar_glass_default_and_parse() {
+        let def = Config::default();
+        assert_eq!(def.bar.glass, cfg!(target_os = "macos"));
+        assert_eq!(def.bar.use_glass(), cfg!(target_os = "macos"));
+
+        let on = toml::from_str::<Config>("[bar]\nglass = true").unwrap();
+        assert!(on.bar.glass);
+        assert_eq!(on.bar.use_glass(), cfg!(target_os = "macos"));
+
+        let off = toml::from_str::<Config>("[bar]\nglass = false").unwrap();
+        assert!(!off.bar.glass);
+        assert!(!off.bar.use_glass());
     }
 }

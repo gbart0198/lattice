@@ -88,6 +88,7 @@ struct S {
     muted: TextEdit,
     accent: TextEdit,
     occupied: TextEdit,
+    bar_glass: bool,
     // [border]
     border_enabled: bool,
     border_width: f32,
@@ -182,6 +183,7 @@ fn init() -> S {
         muted: TextEdit::new(b.muted.clone()),
         accent: TextEdit::new(b.accent.clone()),
         occupied: TextEdit::new(b.occupied.clone()),
+        bar_glass: b.glass,
         border_enabled: br.enabled,
         border_width: br.width,
         border_radius: br.radius,
@@ -210,12 +212,12 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu, s.show_memory,
         s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text, s.muted.text,
-        s.accent.text, s.occupied.text, s.border_enabled, s.border_width, s.border_radius, s.border_color.text,
-        s.glow, s.glow_opacity, 0
+        s.accent.text, s.occupied.text, s.bar_glass, s.border_enabled, s.border_width, s.border_radius,
+        s.border_color.text, s.glow, s.glow_opacity, 0
     )
 }
 
@@ -416,6 +418,9 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "bar", "muted", s.muted.text.trim());
     set(&mut doc, "bar", "accent", s.accent.text.trim());
     set(&mut doc, "bar", "occupied", s.occupied.text.trim());
+    if cfg!(target_os = "macos") {
+        set(&mut doc, "bar", "glass", s.bar_glass);
+    }
 
     set(&mut doc, "border", "enabled", s.border_enabled);
     set(&mut doc, "border", "width", s.border_width.round() as i64);
@@ -760,16 +765,29 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
         });
         color_rows.push(r);
     }
+    let mut bar_rows = vec![
+        bar_preview(s, p),
+        toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
+    ];
+    if cfg!(target_os = "macos") {
+        bar_rows.push(toggle(
+            p,
+            "bar-glass",
+            "Glass backdrop",
+            Some("Liquid Glass behind the bar, workspace pill and launcher (restart required)"),
+            s.bar_glass,
+            |s| &mut s.bar_glass,
+        ));
+    }
+    bar_rows.extend([
+        slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height),
+        slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size),
+        font_row(s, p, overlays),
+        choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display),
+        text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format),
+    ]);
     vec![
-        section(p, "bar-sec", "", vec![
-            bar_preview(s, p),
-            toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
-            slider(p, "bar-h", "Height", s.bar_height, 16.0, 60.0, 1.0, px, |s| &mut s.bar_height),
-            slider(p, "font", "Font size", s.font_size, 9.0, 20.0, 1.0, px, |s| &mut s.font_size),
-            font_row(s, p, overlays),
-            choice(p, "app-display", "Apps on workspaces", None, &APP_DISPLAY, s.app_display, |s| &mut s.app_display),
-            text_field(p, "clock", "Clock format", Some("%H %M %S %I %p %a %b %d %m %Y"), &s.clock_format, 200.0, false, |s| &mut s.clock_format),
-        ]),
+        section(p, "bar-sec", "", bar_rows),
         section(p, "bar-show-sec", "Show", vec![show]),
         section(p, "bar-colors", "Colours", color_rows),
     ]
@@ -806,18 +824,22 @@ fn bar_preview(s: &S, p: &P) -> El {
         stats = stats.child(stat("BAT", "80%"));
     }
     stats = stats.child(text("16:20").font(font(650.0)).color(fg));
-    let bar = row()
+    let preview_glass = cfg!(target_os = "macos") && s.bar_glass;
+    let mut bar = row()
         .w_full()
         .h(h)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(radius::MD)
-        .fill(bg)
+        .fill(if preview_glass { bg.alpha(0.65) } else { bg })
         .opacity(if s.bar_enabled { 1.0 } else { 0.4 })
         .child(spaces)
         .child(text(title).grow(1.0).shrink().truncate().align(rune::Align::Center).font(font(500.0)).color(fg))
         .child(stats);
+    if preview_glass {
+        bar = bar.border(1.0, fg.alpha(0.14));
+    }
     row().key("bar-preview").px(space::S3).py(space::S3).child(bar)
 }
 

@@ -69,6 +69,9 @@ foreground = "#cdd6f4"
 muted = "#7f849c"
 accent = "#89b4fa"
 occupied = "#313244"
+# macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
+# workspace pill and launcher. Built-in default: true on macOS, false on Windows.
+# glass = true
 
 [border]
 # Glowing frame around the focused window (drawn with Rune on a click-through overlay).

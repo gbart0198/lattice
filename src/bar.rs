@@ -9,13 +9,17 @@ use std::time::Duration;
 
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Image, ImageCache, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement,
-    OverlaySpec, SurfaceFit, TextStyle, Tx, WindowOptions, WindowSpec, WindowsWindowOptions, col, el, row, text,
+    OverlaySpec, SurfaceFit, SystemMaterial, TextStyle, Tx, WindowOptions, WindowSpec, WindowsWindowOptions, col, el, row, text,
 };
 
 use crate::config::{self, Command, WsTarget};
 use crate::shared::{self, Anchor, BAR_GEN, BarModel};
 use crate::sysinfo::{Sampler, SysInfo};
 use crate::platform::win;
+
+const GLASS_BAR_ALPHA: f32 = 0.50;
+const GLASS_PILL_ALPHA: f32 = 0.50;
+const GLASS_RIM_ALPHA: f32 = 0.14;
 
 struct Theme {
     bg: Color,
@@ -224,10 +228,14 @@ fn app_chip(s: &State, app: &shared::AppInfo, color: Color) -> El {
 fn workspace_pill(s: &State, ws: &shared::WsInfo, height: f32) -> El {
     let t = theme();
     let c = cfg();
+    let glass = c.use_glass();
     let fill = if ws.focused {
         t.accent
     } else if ws.visible {
-        t.occupied.mix(t.accent, 0.25)
+        let vis = t.occupied.mix(t.accent, 0.25);
+        if glass { vis.alpha(0.65) } else { vis }
+    } else if glass {
+        t.occupied.alpha(0.55)
     } else {
         t.occupied
     };
@@ -302,7 +310,7 @@ fn layout_button(layout: &str, height: f32) -> El {
         .px(7.0)
         .center()
         .radius(height / 2.0)
-        .fill(t.occupied)
+        .fill(if cfg().use_glass() { t.occupied.alpha(0.55) } else { t.occupied })
         .on_press(|_s: &mut State| shared::send_command(Command::Layout(None)))
         .child(diagram)
 }
@@ -369,10 +377,22 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
         .child(anchored(stats.key("stats"), Anchor::Stats));
 
     let left = row().gap(10.0).center_y().child(anchored(spaces.key("spaces"), Anchor::Workspaces));
-    col().w_full().h_full().fill(t.bg).child(anchored(
+    let bar_content = anchored(
         row().key("bar").w_full().h_full().px(8.0).gap(8.0).center_y().child(left).child(middle).child(right),
         Anchor::Bar,
-    ))
+    );
+    if c.use_glass() {
+        let frost = col()
+            .key("bar-frost")
+            .w_full()
+            .h_full()
+            .fill(t.bg.alpha(GLASS_BAR_ALPHA))
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.fg.alpha(GLASS_RIM_ALPHA))
+            .child(bar_content);
+        col().key("bar-glass").w_full().h_full().system_material(SystemMaterial::Glass).fill(t.bg).child(frost)
+    } else {
+        col().w_full().h_full().fill(t.bg).child(bar_content)
+    }
 }
 
 /// Runs the bar on the calling thread until the bar quits.
@@ -403,7 +423,8 @@ pub fn window(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
 fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
     let _ = THEME.set(Theme {
-        bg: color(&bar_cfg.background, color(&fallback.background, Color::default())),
+        // Keep `bg` opaque so focused workspace-pill text stays crisp.
+        bg: color(&bar_cfg.background, color(&fallback.background, Color::default())).alpha(1.0),
         fg: color(&bar_cfg.foreground, color(&fallback.foreground, Color::default())),
         muted: color(&bar_cfg.muted, color(&fallback.muted, Color::default())),
         accent: color(&bar_cfg.accent, color(&fallback.accent, Color::default())),
@@ -416,6 +437,7 @@ fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
 
 fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     let height = bar_cfg.height;
+    let glass = bar_cfg.use_glass();
     let families = init_statics(bar_cfg);
 
     let monitors = win::monitors();
@@ -427,9 +449,13 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     let _ = ORIGIN.set((work.x, work.y, primary.scale));
     let phys_h = (height * primary.scale).round() as u32;
     log::info!("bar at ({}, {}) {}x{} (scale {})", work.x, work.y, work.w, phys_h, primary.scale);
+    if glass {
+        log::info!("bar surface: macOS glass");
+    }
 
     let options = WindowOptions {
         borderless: true,
+        transparent: glass,
         always_on_top: true,
         resizable: false,
         position: Some((work.x, work.y)),
@@ -555,16 +581,54 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
     let t = theme();
     let c = cfg();
     let pill_h = (c.height - 8.0).max(14.0);
-    let mut spaces = row().key("pill").px(4.0).py(4.0).gap(6.0).center_y().radius(pill_h / 2.0 + 4.0)
-        .fill(t.bg)
-        .shadow(4.0, 16.0, Color::BLACK.alpha(0.35))
-        .opacity(if s.pill.on { 1.0 } else { 0.0 })
-        .opacity_motion(rune::Curve::ease_in_out(if s.pill.on { PILL_FADE_IN_S } else { PILL_FADE_OUT_S }));
-    for ws in &s.model.workspaces {
-        if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
-            spaces = spaces.child(workspace_pill(s, ws, pill_h));
+    let pill_r = pill_h / 2.0 + 4.0;
+    let fade = rune::Curve::ease_in_out(if s.pill.on { PILL_FADE_IN_S } else { PILL_FADE_OUT_S });
+    let spaces = if c.use_glass() {
+        let mut content = row()
+            .key("pill-frost")
+            .px(4.0)
+            .py(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(pill_r)
+            .continuous_corners()
+            .clip_rounded(pill_r)
+            .fill(t.bg.alpha(GLASS_PILL_ALPHA))
+            .border(1.0, t.fg.alpha(GLASS_RIM_ALPHA));
+        for ws in &s.model.workspaces {
+            if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
+                content = content.child(workspace_pill(s, ws, pill_h));
+            }
         }
-    }
+        row()
+            .key("pill")
+            .radius(pill_r)
+            .continuous_corners()
+            .system_material(SystemMaterial::Glass)
+            .fill(t.bg)
+            .shadow(4.0, 16.0, Color::BLACK.alpha(0.35))
+            .opacity(if s.pill.on { 1.0 } else { 0.0 })
+            .opacity_motion(fade)
+            .child(content)
+    } else {
+        let mut spaces = row()
+            .key("pill")
+            .px(4.0)
+            .py(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(pill_r)
+            .fill(t.bg)
+            .shadow(4.0, 16.0, Color::BLACK.alpha(0.35))
+            .opacity(if s.pill.on { 1.0 } else { 0.0 })
+            .opacity_motion(fade);
+        for ws in &s.model.workspaces {
+            if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
+                spaces = spaces.child(workspace_pill(s, ws, pill_h));
+            }
+        }
+        spaces
+    };
     // The root stays clear: only the pill draws.
     row().w_full().h_full().justify_center().items_start().pt(PILL_PAD).child(spaces)
 }
@@ -580,7 +644,7 @@ fn pill_spec(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
     // A strip as wide as the work area, just below its top edge (the menu bar on macOS); the
     // pill is centred in it and the rest stays transparent and click-through.
     let pt = |px: i32| px as f32 / primary.scale;
-    let (w, h) = (pt(primary.work.w), height + 2.0 * PILL_PAD);
+    let (w, h) = (pt(primary.work.w), height + 2.0 * PILL_PAD + 8.0);
     let x = pt(primary.work.x - primary.rect.x);
     let y = pt(primary.work.y - primary.rect.y) + PILL_MARGIN - PILL_PAD;
     log::info!("workspace pill: {w}x{h} at ({x}, {y}) on the primary monitor");
