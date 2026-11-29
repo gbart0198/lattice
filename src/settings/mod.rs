@@ -845,7 +845,7 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
     rows.push(choice(p, "pos", "Position", None, &EDGES, current, position));
     if pill {
         rows.push(choice(p, "pill-align", "Alignment", None, &ALIGNS, s.pill_align, |s| &mut s.pill_align));
-        rows.push(slider(p, "pill-margin", "Margin", s.pill_margin, 0.0, 40.0, 1.0, px, |s| &mut s.pill_margin));
+        rows.push(slider(p, "pill-margin", "Margin", s.pill_margin, 0.0, config::PILL_MARGIN_MAX, 1.0, px, |s| &mut s.pill_margin));
     } else {
         rows.push(slider(p, "bar-w", "Width", s.bar_width, 10.0, 100.0, 5.0, percent, |s| &mut s.bar_width));
         if s.bar_width < 100.0 {

@@ -194,6 +194,9 @@ pub struct Bar {
 
 pub const BAR_STYLE_BAR: &str = "bar";
 pub const BAR_STYLE_PILL: &str = "pill";
+/// The most `pill_margin` can be, in logical pixels: enough to float the pill well up the
+/// screen, since it keeps no space and covers nothing for long.
+pub const PILL_MARGIN_MAX: f32 = 400.0;
 
 impl Bar {
     /// The bar is a pill that only shows on a workspace change (`style = "pill"`).
@@ -241,7 +244,7 @@ impl Bar {
         self.height = self.height.clamp(16.0, 80.0);
         self.width = self.width.clamp(10.0, 100.0);
         self.margin = self.margin.clamp(0.0, 100.0);
-        self.pill_margin = self.pill_margin.clamp(0.0, 100.0);
+        self.pill_margin = self.pill_margin.clamp(0.0, PILL_MARGIN_MAX);
     }
 
     /// The area windows tile in on a monitor: `work`, minus the bar's band on the primary,
@@ -1013,9 +1016,13 @@ mod tests {
 
     #[test]
     fn bar_sizes_clamp() {
-        let mut b = Bar { height: 4.0, width: 5.0, margin: -3.0, pill_margin: 500.0, ..Bar::default() };
+        let mut b = Bar { height: 4.0, width: 5.0, margin: -3.0, pill_margin: 900.0, ..Bar::default() };
         b.clamp();
-        assert_eq!((b.height, b.width, b.margin, b.pill_margin), (16.0, 10.0, 0.0, 100.0));
+        assert_eq!((b.height, b.width, b.margin, b.pill_margin), (16.0, 10.0, 0.0, PILL_MARGIN_MAX));
+        // The pill can float well above its edge; the bar's margin stays small.
+        let mut b = Bar { pill_margin: 200.0, ..Bar::default() };
+        b.clamp();
+        assert_eq!(b.pill_margin, 200.0);
         let mut b = Bar { height: 100.0, width: 200.0, margin: 300.0, ..Bar::default() };
         b.clamp();
         assert_eq!((b.height, b.width, b.margin), (80.0, 100.0, 100.0));

@@ -64,7 +64,7 @@ align = "center"
 margin = 0
 # Where the pill sits across the screen: "left", "center" or "right".
 pill_align = "center"
-# Gap in logical pixels between the pill and its edge of the work area.
+# Gap in logical pixels between the pill and its edge of the work area (up to 400).
 pill_margin = 8
 # Height in logical pixels (scaled by the display's DPI).
 height = 30
