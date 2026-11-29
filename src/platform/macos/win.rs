@@ -448,10 +448,14 @@ fn faded_at(id: WindowId) -> Option<Rect> {
     lock(&FADED).as_ref()?.get(&id).copied()
 }
 
-/// Moves a window out of sight for an animation (see `Faded`). None for a hidden window.
+/// Moves a window out of sight for an animation (see `Faded`). A parked window (one coming
+/// back with its workspace) is out of sight already: it stays parked, no longer hidden, and
+/// `unfade` brings it to the frame it was to be shown at, once its snapshot has slid in.
 pub fn fade(id: WindowId) -> Option<Faded> {
-    if lock(&HIDDEN).contains_key(&id) {
-        return None;
+    if let Some(p) = lock(&HIDDEN).remove(&id) {
+        lock(&REVEALS).remove(&id);
+        lock(&FADED).get_or_insert_with(HashMap::new).insert(id, p.home);
+        return Some(Faded { at: Some(p.home) });
     }
     if let Some(r) = faded_at(id) {
         return Some(Faded { at: Some(r) });
@@ -472,8 +476,14 @@ pub fn unfade(id: WindowId, f: Faded) {
         return;
     }
     let (Some(r), Some((el, pid))) = (saved, entry(id)) else { return };
-    if frame_of(&el).is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
-        set_position(&el, pid, r.x, r.y);
+    let now = frame_of(&el);
+    if now.is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
+        // A window that came back with its workspace may have a new tile size since it was parked.
+        if now.is_some_and(|now| (now.w, now.h) == (r.w, r.h)) {
+            set_position(&el, pid, r.x, r.y);
+        } else {
+            set_frame(&el, pid, r);
+        }
     }
 }
 
@@ -573,6 +583,8 @@ pub fn show(id: WindowId) {
             let now = Instant::now();
             lock(&REVEALS).insert(id, Reveal { target: p.home, since: now, written: now, seen: None });
         }
+        // Out of sight for an animation (sliding in with its workspace): `unfade` brings it back.
+        None if faded_at(id).is_some() => {}
         None => {
             let mons = screens::cached();
             let Some(m) = mons.iter().find(|m| m.primary).or(mons.first()) else { return };

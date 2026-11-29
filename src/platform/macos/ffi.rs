@@ -266,6 +266,12 @@ unsafe extern "C" {
 }
 
 pub const kCGWindowListOptionIncludingWindow: u32 = 1 << 3;
+
+// Core Animation's clock: the time base of layer animations' `beginTime`.
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {
+    pub fn CACurrentMediaTime() -> f64;
+}
 pub const kCGWindowImageBoundsIgnoreFraming: u32 = 1 << 0;
 
 // libdispatch (in libSystem)

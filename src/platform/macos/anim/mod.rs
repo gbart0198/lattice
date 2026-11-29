@@ -6,21 +6,26 @@
 //! redraws mid-glide shows its new content when it lands.
 //!
 //! The animator runs on the WM thread; AppKit wants its windows touched on the main thread, so
-//! every change to the overlay is queued there, in order.
+//! every change to the overlay is queued there, in order. That hop is why the glides aren't
+//! stepped from here a frame at a time (they juddered: frames came late and unevenly, never on
+//! the display's beat). Each glide is handed to Core Animation whole instead (`glide`), as a
+//! keyframe animation sampled from lattice's own curve, timed on Core Animation's clock; the
+//! render server plays it at the display's refresh rate, whatever the WM or main thread is doing.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
 use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::ffi::*;
 use super::{main_async, screens};
-use crate::anim::{Backend, Thumb};
+use crate::anim::{Backend, Path, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::{self, Faded}};
 use crate::shared::mark_faded;
@@ -141,6 +146,105 @@ impl Backend for Native {
     fn arrived(&self, h: WindowId, r: Rect) -> bool {
         win::frame_rect(h) == Some(r)
     }
+
+    fn drives_glides(&self) -> bool {
+        true
+    }
+
+    fn glide(&mut self, t: Thumb, path: Path, clip: Option<Rect>) {
+        let Some(desk) = self.desk else { return };
+        let s = screens::scale();
+        let c_rect = clip.unwrap_or(desk);
+        // Core Animation's clock and `Instant` both count from boot, but only their difference
+        // now is known: the glide's start on its clock is now plus how far off the start is.
+        let lead = seconds_until(path.start, Instant::now());
+        let begin = unsafe { CACurrentMediaTime() } + lead;
+        let frames = keyframes(&path, c_rect, s);
+        let end = layer_rect(path.to, c_rect, s);
+        let dur = path.dur.as_secs_f64();
+        main_async(move |mtm| {
+            with_overlay(mtm, |o| {
+                let Some((c, layer)) = o.thumbs.get(&t) else { return };
+                unsafe {
+                    let _: () = msg_send![&**c, setFrame: layer_rect(c_rect, desk, s)];
+                    // Where it rests once the animation is over (and its model value meanwhile).
+                    let _: () = msg_send![&**layer, setFrame: end];
+                }
+                if dur > 0.0 {
+                    // A glide that starts now, reaching the main thread late (it was busy), starts
+                    // when it gets here: it would jump ahead otherwise. One already under way (a
+                    // raised preview carrying on) keeps its time.
+                    let begin = if lead >= 0.0 { begin.max(unsafe { CACurrentMediaTime() }) } else { begin };
+                    add_glide(layer, &frames, dur, begin);
+                }
+            })
+        });
+    }
+
+    fn warmup(&self) -> Duration {
+        // A snapshot is taken before its glide starts, of the window as it is: there's no
+        // first paint to wait for, and the incoming workspace starts with the outgoing one.
+        Duration::ZERO
+    }
+}
+
+/// How many keyframes a second of glide gets: twice a 120 Hz display's frames, so the straight
+/// lines Core Animation draws between them follow the curve closer than a pixel.
+const KEYS_PER_SEC: f64 = 240.0;
+
+/// `path` sampled evenly in time, as layer frames inside a parent covering `parent`
+/// (unrounded: Core Animation draws in between pixels).
+fn keyframes(path: &Path, parent: Rect, s: f64) -> Vec<NSRect> {
+    let n = ((path.dur.as_secs_f64() * KEYS_PER_SEC).ceil() as usize).max(2);
+    let (a, b) = (path.from, path.to);
+    let lerp = |p: i32, q: i32, k: f64| p as f64 + (q - p) as f64 * k;
+    (0..=n)
+        .map(|i| {
+            let k = path.curve.at(i as f32 / n as f32) as f64;
+            let (x, y) = (lerp(a.x, b.x, k), lerp(a.y, b.y, k));
+            let (w, h) = (lerp(a.w, b.w, k).max(1.0), lerp(a.h, b.h, k).max(1.0));
+            layer_rect_f(x, y, w, h, parent, s)
+        })
+        .collect()
+}
+
+/// Seconds from `now` until `t`; negative when `t` has passed.
+fn seconds_until(t: Instant, now: Instant) -> f64 {
+    match t.checked_duration_since(now) {
+        Some(d) => d.as_secs_f64(),
+        None => -now.duration_since(t).as_secs_f64(),
+    }
+}
+
+/// Gives `layer` a glide through `frames` (evenly spaced in time), `dur` seconds from
+/// `begin` on Core Animation's clock, replacing the one it had. Before `begin` it holds the
+/// first frame (a staggered window waiting its turn); after, the layer's own frame shows.
+fn add_glide(layer: &AnyObject, frames: &[NSRect], dur: f64, begin: f64) {
+    let last = (frames.len() - 1).max(1) as f64;
+    unsafe {
+        let positions: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        let bounds: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        let times: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        for (i, f) in frames.iter().enumerate() {
+            let centre = NSPoint::new(f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0);
+            let p: Retained<AnyObject> = msg_send![class!(NSValue), valueWithPoint: centre];
+            let b: Retained<AnyObject> = msg_send![class!(NSValue), valueWithRect: NSRect::new(NSPoint::new(0.0, 0.0), f.size)];
+            let k: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: i as f64 / last];
+            let _: () = msg_send![&*positions, addObject: &*p];
+            let _: () = msg_send![&*bounds, addObject: &*b];
+            let _: () = msg_send![&*times, addObject: &*k];
+        }
+        for (key, values) in [("position", &positions), ("bounds", &bounds)] {
+            let anim: Retained<AnyObject> = msg_send![class!(CAKeyframeAnimation), animationWithKeyPath: &*NSString::from_str(key)];
+            let _: () = msg_send![&*anim, setValues: &**values];
+            let _: () = msg_send![&*anim, setKeyTimes: &*times];
+            let _: () = msg_send![&*anim, setDuration: dur];
+            let _: () = msg_send![&*anim, setBeginTime: begin];
+            // kCAFillModeBackwards: the first frame until it begins.
+            let _: () = msg_send![&*anim, setFillMode: &*NSString::from_str("backwards")];
+            let _: () = msg_send![layer, addAnimation: &*anim, forKey: &*NSString::from_str(&format!("lattice.{key}"))];
+        }
+    }
 }
 
 /// Every monitor's rect, together (pixels).
@@ -159,9 +263,14 @@ fn desktop() -> Rect {
 /// `r` (top-left pixels) inside a parent layer covering `parent` (top-left pixels), in layer
 /// coordinates: points from the parent's bottom-left.
 fn layer_rect(r: Rect, parent: Rect, s: f64) -> NSRect {
-    let x = (r.x - parent.x) as f64 / s;
-    let y = (parent.bottom() - r.bottom()) as f64 / s;
-    NSRect::new(NSPoint::new(x, y), NSSize::new(r.w as f64 / s, r.h as f64 / s))
+    layer_rect_f(r.x as f64, r.y as f64, r.w as f64, r.h as f64, parent, s)
+}
+
+/// `layer_rect` for a rect between pixels.
+fn layer_rect_f(x: f64, y: f64, w: f64, h: f64, parent: Rect, s: f64) -> NSRect {
+    let lx = (x - parent.x as f64) / s;
+    let ly = (parent.bottom() as f64 - (y + h)) / s;
+    NSRect::new(NSPoint::new(lx, ly), NSSize::new(w / s, h / s))
 }
 
 /// A picture of window `h` as it is now, without its shadow. None without the Screen Recording
@@ -224,6 +333,25 @@ fn create(mtm: MainThreadMarker) -> Overlay {
     Overlay { window, root, thumbs: HashMap::new(), shown: false }
 }
 
+/// Where each preview is drawn this moment, as Core Animation has it (the presentation layer,
+/// mid-animation included): the picture's bottom-left inside its clip, in points; previews
+/// not drawn yet are left out. For the preview's frame trace; main thread only.
+pub(crate) fn presented() -> Vec<(Thumb, f64, f64)> {
+    OVERLAY.with(|o| {
+        let o = o.borrow();
+        let Some(o) = o.as_ref() else { return Vec::new() };
+        o.thumbs
+            .iter()
+            .filter_map(|(t, (_, layer))| {
+                // None until the layer has been on screen.
+                let shown: *mut AnyObject = unsafe { msg_send![&**layer, presentationLayer] };
+                let frame: NSRect = unsafe { msg_send![shown.as_ref()?, frame] };
+                Some((*t, frame.origin.x, frame.origin.y))
+            })
+            .collect()
+    })
+}
+
 /// No compositor clock to wait on: the caller sleeps a frame instead.
 pub fn wait_frame() -> bool {
     false
@@ -239,6 +367,30 @@ mod tests {
         let desk = Rect::new(0, 0, 2000, 1000);
         let r = layer_rect(Rect::new(100, 50, 400, 300), desk, 2.0);
         assert_eq!((r.origin.x, r.origin.y, r.size.width, r.size.height), (50.0, 325.0, 200.0, 150.0));
+    }
+
+    #[test]
+    fn keyframes_run_from_start_to_end_along_the_curve() {
+        use crate::anim::{Kind, timing};
+        use crate::config::AnimStyle;
+        let t = timing(AnimStyle::Fancy, Kind::Move);
+        let (from, to) = (Rect::new(0, 0, 100, 100), Rect::new(400, 0, 100, 100));
+        let parent = Rect::new(0, 0, 1000, 1000);
+        let path = Path { from, to, start: Instant::now(), dur: t.dur, curve: t.curve };
+        let k = keyframes(&path, parent, 2.0);
+        assert_eq!(k.len(), (0.34 * KEYS_PER_SEC).ceil() as usize + 1);
+        let same = |a: NSRect, b: NSRect| (a.origin.x, a.origin.y, a.size.width, a.size.height) == (b.origin.x, b.origin.y, b.size.width, b.size.height);
+        assert!(same(k[0], layer_rect(from, parent, 2.0)));
+        assert!(same(*k.last().unwrap(), layer_rect(to, parent, 2.0)), "ends exactly where the layer rests");
+        // The fancy curve overshoots, and the keyframes keep it.
+        assert!(k.iter().any(|f| f.origin.x > 200.0), "past the target (200 points) on the way");
+    }
+
+    #[test]
+    fn seconds_until_is_signed() {
+        let now = Instant::now();
+        assert!((seconds_until(now + Duration::from_millis(50), now) - 0.05).abs() < 1e-9);
+        assert!((seconds_until(now, now + Duration::from_millis(20)) + 0.02).abs() < 1e-9);
     }
 
     #[test]

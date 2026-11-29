@@ -168,12 +168,11 @@ installer or app bundle yet. Build it with `cargo build --release` and run
 - **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
   disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
 - **Animations** need the Screen Recording permission as well (they glide snapshots of the
-  windows). Without it, windows move instantly. While a window glides, the real one waits
-  out of sight in a corner, and a window that redraws mid-glide shows its new content only
-  when it lands.
-- **Not there yet**: command mode's system commands, `--border-preview` and
-  `--animation-preview`, an app bundle and updates. Only windows on the current Space are
-  managed, and keys are matched by their position on a US keyboard.
+  windows). Without it, windows move instantly. Core Animation plays each glide, at the
+  display's refresh rate. While a window glides, the real one waits out of sight in a corner,
+  and a window that redraws mid-glide shows its new content only when it lands.
+- **Not there yet**: command mode's system commands, an app bundle and updates. Only windows
+  on the current Space are managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration
 

@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{After, Animator, Backend, Glide, Kind, WARMUP, timing};
+use super::{After, Animator, Backend, Glide, Kind, timing};
 use crate::config::AnimStyle;
 use crate::layout::{self, LayoutKind, Params, Rect};
 use crate::platform::{self, WindowId};
@@ -147,18 +147,18 @@ impl<S: Stage, B: Backend> Demo<S, B> {
     }
 
     /// Where each tiled window of workspace `ws` goes (lattice's `layout_monitor`), with its
-    /// place in the cascade.
+    /// monitor.
     fn layout(&self, ws: usize) -> Vec<(WindowId, Rect, usize)> {
         let p = Params { gaps_inner: 8, gaps_outer: 10, ratio: 0.5, splits: &[] };
         let mut out = Vec::new();
         for mon in 0..self.monitors.len() {
             let tiled: Vec<WindowId> = self.wins.iter().filter(|w| w.ws == ws && w.mon == mon && !w.minimized).map(|w| w.h).collect();
             if let Some(f) = self.fullscreen.filter(|f| tiled.contains(f)) {
-                out.push((f, self.area(mon), 0));
+                out.push((f, self.area(mon), mon));
                 continue;
             }
-            for (i, (h, r)) in tiled.iter().zip(layout::tile(LayoutKind::Dwindle, self.area(mon), tiled.len(), &p)).enumerate() {
-                out.push((*h, r, i));
+            for (h, r) in tiled.iter().zip(layout::tile(LayoutKind::Dwindle, self.area(mon), tiled.len(), &p)) {
+                out.push((*h, r, mon));
             }
         }
         out
@@ -194,12 +194,13 @@ impl<S: Stage, B: Backend> Demo<S, B> {
         self.stage.bar(self.workspaces, ws);
         let down = if ws > old { 1 } else { -1 };
         let slide = timing(self.style, Kind::Slide);
-        for (h, target, order) in self.layout(ws) {
-            let mon = self.win(h).mon;
+        let tiles = self.layout(ws);
+        let order = super::cascade(&tiles.iter().map(|&(_, r, mon)| (mon, r)).collect::<Vec<_>>(), down);
+        for ((h, target, mon), order) in tiles.into_iter().zip(order) {
             let start = target.offset(0, down * self.monitors[mon].h);
             let clip = Some(self.to_screen(self.area(mon)));
             let g = Glide::sliding(self.to_screen(start), self.to_screen(target), slide, clip);
-            self.anim.glide(h, g.delay(WARMUP + slide.stagger * order.min(4) as u32));
+            self.anim.glide(h, g.delay(self.anim.warmup() + slide.stagger * order.min(4) as u32));
             self.place(h, target);
             self.stage.show(h, true);
         }
@@ -332,10 +333,13 @@ pub fn play<S: Stage, B: Backend>(scene: &Scene, origin: (i32, i32), stage: S, b
     let mut next = 0;
     while demo.stage.pump() {
         let t = t0.elapsed().as_secs_f32();
+        // As lattice's loop: what a step starts, starts together once the step is done.
+        demo.anim.hold();
         while next < steps.len() && t >= steps[next].0 {
             (steps[next].1)(&mut demo);
             next += 1;
         }
+        demo.anim.release();
         demo.tick();
         if t >= end && !demo.anim.busy() {
             break;
