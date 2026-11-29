@@ -7,7 +7,55 @@ use std::path::PathBuf;
 
 use crate::layout::LayoutKind;
 
-pub const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
+/// The commented default config as written, with Windows's binds (`super` is the Win key).
+/// Use `default_config()`, which gives macOS its own binds.
+const DEFAULT_CONFIG_SOURCE: &str = include_str!("default_config.toml");
+
+/// The default config for this OS: the file written on first run and the built-in fallback.
+/// On macOS every chord has `super` and `alt` swapped, so the binds sit on Option (super+1 is
+/// alt+1) and leave Command's shortcuts to apps; a chord with both stays distinct.
+pub fn default_config() -> &'static str {
+    if cfg!(target_os = "macos") {
+        static MAC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| swap_super_alt(DEFAULT_CONFIG_SOURCE));
+        &MAC
+    } else {
+        DEFAULT_CONFIG_SOURCE
+    }
+}
+
+/// `text` with `super` and `alt` swapped in every chord ("super+shift+1" -> "alt+shift+1"),
+/// comments included. A chord is a run of letters, digits and `+` joining two or more words.
+fn swap_super_alt(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        let parts: Vec<&str> = run.split('+').collect();
+        if parts.len() > 1 && parts.iter().all(|p| !p.is_empty()) {
+            let swapped: Vec<&str> = parts
+                .iter()
+                .map(|p| match *p {
+                    "super" => "alt",
+                    "alt" => "super",
+                    other => other,
+                })
+                .collect();
+            out.push_str(&swapped.join("+"));
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '+' {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Config {
@@ -384,12 +432,12 @@ fn default_keybinds() -> BTreeMap<String, String> {
     struct OnlyKeys {
         keybinds: BTreeMap<String, String>,
     }
-    toml::from_str::<OnlyKeys>(DEFAULT_CONFIG).expect("built-in keybinds parse").keybinds
+    toml::from_str::<OnlyKeys>(default_config()).expect("built-in keybinds parse").keybinds
 }
 
 impl Default for Config {
     fn default() -> Self {
-        toml::from_str(DEFAULT_CONFIG).expect("built-in config parses")
+        toml::from_str(default_config()).expect("built-in config parses")
     }
 }
 
@@ -412,7 +460,7 @@ pub fn load() -> Config {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        match std::fs::write(&path, DEFAULT_CONFIG) {
+        match std::fs::write(&path, default_config()) {
             Ok(()) => log::info!("wrote default config to {}", path.display()),
             Err(e) => log::warn!("could not write default config to {}: {e}", path.display()),
         }
@@ -746,6 +794,28 @@ pub fn build_keymap(cfg: &Config) -> HashMap<(u8, u32), Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn macos_defaults_swap_super_and_alt() {
+        let mac = swap_super_alt(DEFAULT_CONFIG_SOURCE);
+        #[derive(Deserialize)]
+        struct OnlyKeys {
+            keybinds: BTreeMap<String, String>,
+        }
+        let win = toml::from_str::<OnlyKeys>(DEFAULT_CONFIG_SOURCE).unwrap().keybinds;
+        let mac = toml::from_str::<OnlyKeys>(&mac).unwrap().keybinds;
+        assert_eq!(mac["alt+1"], "workspace 1");
+        assert_eq!(mac["alt+shift+1"], "move-to-workspace 1");
+        assert_eq!(mac["alt+super+comma"], "settings");
+        assert!(mac.keys().all(|k| !k.starts_with("super+") || k.contains("+alt")), "{mac:?}");
+        // Same binds, none lost to a collision.
+        let chords = |m: &BTreeMap<String, String>| m.keys().map(|k| parse_chord(k).unwrap()).collect::<HashSet<_>>();
+        assert_eq!(chords(&mac).len(), win.len());
+        assert_eq!(mac.len(), win.len());
+        assert_eq!(swap_super_alt("(default: super+shift+r). super is Command"), "(default: alt+shift+r). super is Command");
+        assert_eq!(swap_super_alt("key = \"alt+super+1\""), "key = \"super+alt+1\"");
+    }
 
     #[test]
     fn default_config_parses_and_all_binds_are_valid() {

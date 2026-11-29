@@ -382,7 +382,7 @@ fn save(s: &mut S) -> Result<String, String> {
         }
     }
     let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::DEFAULT_CONFIG.to_string());
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::default_config().to_string());
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("config.toml doesn't parse: {e}"))?;
 
     set(&mut doc, "general", "layout", LAYOUTS[s.layout]);
@@ -1242,7 +1242,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lattice-settings-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        std::fs::write(&path, config::DEFAULT_CONFIG).unwrap();
+        std::fs::write(&path, config::default_config()).unwrap();
         // SAFETY: the only test that touches LATTICE_CONFIG.
         unsafe { std::env::set_var("LATTICE_CONFIG", &path) };
 

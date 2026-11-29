@@ -2,9 +2,9 @@
 //! Windows virtual-key codes the keymap is built from (`config.rs` `key_vk`), and the
 //! modifier flags as lattice's.
 //!
-//! `super` is Command, the Mac's main modifier, so the default binds (super+1 for workspace 1)
-//! are Command+1. They take those keys from apps (Command+1 in a browser, Command+Space from
-//! Spotlight) for as long as lattice runs. `alt` is Option; Ctrl and Shift are themselves.
+//! `super` is Command and `alt` is Option; Ctrl and Shift are themselves. The default binds
+//! swap the two on macOS (`config.rs` `default_config`), so workspace 1 is Option+1 and apps
+//! keep Command+1, Command+Space and the rest.
 
 use super::ffi::{kCGEventFlagMaskAlternate, kCGEventFlagMaskCommand, kCGEventFlagMaskControl, kCGEventFlagMaskShift};
 use crate::config::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};

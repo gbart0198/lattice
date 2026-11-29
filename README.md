@@ -174,8 +174,11 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
 - **Programs started from lattice** (`exec` binds, the launcher's commands) get the PATH that
   macOS gives apps, not your shell's: use full paths for anything in Homebrew.
 - **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
-  The default binds take Command+1…9, Command+Space and the rest from apps (and Spotlight) while
-  lattice runs. Rebind them in the config if you'd rather keep those.
+  The default binds use Option where Windows uses the Win key (Option+1…9 for workspaces,
+  Option+Space for the launcher), so apps keep their Command shortcuts. Binds that use both
+  keys on Windows (Win+Alt+, for settings) stay Command+Option. While lattice runs, those
+  Option keys don't type their special characters (å, ∑, …); rebind them in the config if you
+  need those. A config written by an earlier version keeps its Command binds.
 - **Workspaces** are lattice's own, not macOS Spaces (which apps can't drive). A window on a
   hidden workspace is moved off-screen into a corner of its monitor, and moved back when you
   switch to it. If lattice is killed, its next start brings those windows back.

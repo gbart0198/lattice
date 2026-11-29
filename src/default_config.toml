@@ -179,7 +179,8 @@ float = true
 # run = "echo %LATTICE_PREVIOUS_WORKSPACE% to %LATTICE_WORKSPACE% >> %TEMP%\\lattice-ws.log"
 
 # Keybinds: "<modifiers>+<key>" = "<command>"
-# Modifiers: super (Windows key), shift, ctrl, alt. On macOS super is Command and alt is Option.
+# Modifiers: super (Windows key), shift, ctrl, alt. On macOS super is Command and alt is Option,
+# and the default binds there use Option (Option+1 for workspace 1) so apps keep their Command keys.
 # Keys: a-z 0-9 f1-f24 return space tab escape backspace delete left right up down
 #       home end pageup pagedown insert comma period minus equal semicolon slash
 #       backslash quote grave bracketleft bracketright
@@ -201,7 +202,7 @@ float = true
 #   window-search (search open windows on every workspace; Enter switches to one)
 #   settings (open the settings window)   open-config (open this file in an editor)
 #   tour (replay the guided tour of lattice; Escape ends it)
-# Setting a key to "none" disables it. Note: super+L (lock) can't be overridden by any app.
+# Setting a key to "none" disables it. On Windows, Win+L (lock) can't be overridden by any app.
 [keybinds]
 "super+left" = "focus left"
 "super+down" = "focus down"

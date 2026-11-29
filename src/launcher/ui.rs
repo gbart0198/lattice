@@ -1053,13 +1053,13 @@ fn setup_row(s: &State, i: usize, entry: &SetupEntry, positions: &[usize], t: &S
         .child(right)
 }
 
-/// "super+alt+1" as key caps: ⊞ alt 1.
+/// "super+alt+1" as key caps: Win Alt 1 (Cmd Option 1 on macOS).
 fn key_caps(chord: &str, t: &Style) -> El {
     chord.split('+').map(str::trim).filter(|k| !k.is_empty()).fold(row().gap(4.0).center_y(), |r, k| {
         let label = match k.to_ascii_lowercase().as_str() {
-            "super" | "win" | "mod4" | "meta" => "Win".to_string(),
+            "super" | "win" | "mod4" | "meta" => if cfg!(target_os = "macos") { "Cmd" } else { "Win" }.to_string(),
             "ctrl" | "control" => "Ctrl".to_string(),
-            "alt" => "Alt".to_string(),
+            "alt" => if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_string(),
             "shift" => "Shift".to_string(),
             other if other.len() == 1 => other.to_uppercase(),
             other => other.to_string(),

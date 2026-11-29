@@ -136,8 +136,8 @@ fn card(s: &Tour) -> El {
         .key(format!("content-{}", s.step))
         .gap(10.0)
         .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-        .child(text(step.title).font(TextStyle::new(19.0, 680.0)).color(p.fg))
-        .child(text(step.body).wrap().font(TextStyle::new(13.5, 420.0).lh(20.0)).color(p.fg.alpha(0.72)));
+        .child(text(for_os(step.title)).font(TextStyle::new(19.0, 680.0)).color(p.fg))
+        .child(text(for_os(step.body)).wrap().font(TextStyle::new(13.5, 420.0).lh(20.0)).color(p.fg.alpha(0.72)));
 
     if s.step == 0 {
         content = content.child(legend(s));
@@ -186,6 +186,21 @@ fn dots(s: &Tour) -> El {
     })
 }
 
+/// A key cap's label. The steps name Windows's keys; macOS's default binds put Win's on Option
+/// and Alt's on Command (`config.rs` `default_config`).
+fn key_label(k: &str) -> String {
+    match k {
+        "Win" if cfg!(target_os = "macos") => "Option".into(),
+        "Alt" if cfg!(target_os = "macos") => "Cmd".into(),
+        _ => k.to_string(),
+    }
+}
+
+/// A step's text with its Win+ shortcuts named for macOS ("Win+1" -> "Option+1").
+fn for_os(t: &str) -> String {
+    if cfg!(target_os = "macos") { t.replace("Win+", "Option+").replace("Win ", "Option ") } else { t.to_string() }
+}
+
 fn keycap(s: &Tour, k: &str) -> El {
     let p = &s.pal;
     row()
@@ -197,7 +212,7 @@ fn keycap(s: &Tour, k: &str) -> El {
         .fill(p.surface.mix(Color::WHITE, 0.06))
         .border_gradient(1.0, Color::WHITE.alpha(0.16), Color::BLACK.alpha(0.35))
         .box_shadow(Shadow { y: 2.0, blur: 0.0, color: Color::BLACK.alpha(0.35), ..Shadow::default() })
-        .child(text(k.to_string()).font(TextStyle::new(12.0, 650.0)).color(p.fg))
+        .child(text(key_label(k)).font(TextStyle::new(12.0, 650.0)).color(p.fg))
 }
 
 fn keys(s: &Tour, ks: &[&str]) -> El {
@@ -226,7 +241,7 @@ fn shortcut(s: &Tour) -> El {
                     text("\u{2713}").font(TextStyle::new(12.0, 800.0)).color(p.bg),
                 ),
             )
-            .child(text(step.done).wrap().shrink().font(TextStyle::new(13.0, 550.0)).color(p.fg));
+            .child(text(for_os(step.done)).wrap().shrink().font(TextStyle::new(13.0, 550.0)).color(p.fg));
     }
     let waits = s.live && step.wait != Wait::Next;
     // A word to type in the launcher ("workspaces") rather than keys to press.
