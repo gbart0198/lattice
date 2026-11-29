@@ -3,10 +3,13 @@
 //! The WM process checks once a day (if `general.check_for_updates` is on and this is the
 //! installed copy) and a toast at the bottom right offers it when a newer release is out
 //! (`update_toast`). The settings window has "Check now". Nothing is downloaded or run until the user clicks.
+//! Installing is the platform's (`platform::update::install`): on Windows the release's setup
+//! exe runs silently and restarts lattice; on macOS the release's disk image replaces
+//! lattice.app and lattice reopens.
 //!
-//! Trust: everything goes over HTTPS (Windows' own TLS and certificate store, plain HTTP is
-//! refused, redirects included). The installer has to be the release's
-//! `lattice-setup-<version>.exe` at the exact github.com download URL for that tag, and its
+//! Trust: everything goes over HTTPS (the OS's own TLS and certificate store, plain HTTP is
+//! refused, redirects included). The download has to be the release's asset for this OS
+//! (`platform::update::asset_name`) at the exact github.com download URL for that tag, and its
 //! SHA-256 has to match the digest GitHub reports for the asset. Only strictly newer
 //! versions are offered, so an old release can't be pushed as an "update".
 
@@ -19,7 +22,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "gbart0198/lattice";
-/// Bigger than any installer we ship (about 10 MB today); stops an endless download.
+/// Bigger than any installer or disk image we ship (about 10 MB today); stops an endless download.
 const MAX_INSTALLER: u64 = 64 * 1024 * 1024;
 const MAX_API_RESPONSE: u64 = 1024 * 1024;
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -57,7 +60,7 @@ pub enum Status {
     CheckFailed(String),
     Available(Release),
     Downloading(Release),
-    /// The installer is running; it closes lattice and starts the new one.
+    /// The new version is going in; lattice quits and the new one starts.
     Installing(Release),
     InstallFailed(Release, String),
 }
@@ -168,7 +171,7 @@ fn fetch_latest() -> Result<Option<Release>, String> {
 }
 
 /// Checks a release against what we're willing to install: a newer x.y.z tag, with exactly
-/// our installer asset at its expected URL and a SHA-256 digest.
+/// this OS's asset at its expected URL and a SHA-256 digest.
 fn validate(rel: ApiRelease, current: Version) -> Result<Option<Release>, String> {
     if rel.draft || rel.prerelease {
         return Ok(None);
@@ -180,7 +183,7 @@ fn validate(rel: ApiRelease, current: Version) -> Result<Option<Release>, String
         return Ok(None);
     }
     let (a, b, c) = version;
-    let name = format!("lattice-setup-{a}.{b}.{c}.exe");
+    let name = crate::platform::update::asset_name(&format!("{a}.{b}.{c}"));
     let asset = rel
         .assets
         .iter()
@@ -213,7 +216,7 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Downloads the installer into a new temp folder and checks its hash.
+/// Downloads the asset into a new temp folder and checks its hash.
 fn download(rel: &Release) -> Result<PathBuf, String> {
     let mut resp = agent().get(&rel.url).call().map_err(|e| format!("download failed: {e}"))?;
     let bytes = resp
@@ -227,7 +230,7 @@ fn download(rel: &Release) -> Result<PathBuf, String> {
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
-    let path = dir.join(format!("lattice-setup-{}.exe", rel.version_str()));
+    let path = dir.join(crate::platform::update::asset_name(&rel.version_str()));
     use std::io::Write;
     std::fs::OpenOptions::new()
         .write(true)
@@ -246,18 +249,6 @@ fn verify(bytes: &[u8], rel: &Release) -> Result<(), String> {
         return Err("download doesn't match GitHub's SHA-256 digest".into());
     }
     Ok(())
-}
-
-/// Starts the installer: no wizard, a progress window, and lattice restarted at the end
-/// (`/UPDATE`, see installer/lattice.iss). The installer closes this lattice cleanly itself.
-fn launch(installer: &Path) -> Result<(), String> {
-    let log = installer.with_file_name("install.log");
-    std::process::Command::new(installer)
-        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/UPDATE"])
-        .arg(format!("/LOG={}", log.display()))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("couldn't start the installer: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -309,7 +300,7 @@ fn check_now() {
     set_status(s);
 }
 
-/// Downloads, verifies and runs the installer for the release on offer (after a failed
+/// Downloads, verifies and installs the release on offer (after a failed
 /// attempt, tries again). Does nothing otherwise, or if this isn't the installed copy.
 pub fn install_async() {
     let rel = {
@@ -330,7 +321,7 @@ pub fn install_async() {
     }
     let _ = std::thread::Builder::new().name("lattice-update-install".into()).spawn(move || {
         log::info!("updating to {}", rel.version_str());
-        match download(&rel).and_then(|p| launch(&p)) {
+        match download(&rel).and_then(|p| crate::platform::update::install(&p, &rel.version_str())) {
             Ok(()) => set_status(Status::Installing(rel)),
             Err(e) => {
                 log::error!("update to {}: {e}", rel.version_str());
@@ -363,7 +354,7 @@ pub fn start_background() {
     });
 }
 
-/// Removes installers earlier updates downloaded.
+/// Removes what earlier updates downloaded.
 fn clean_old_downloads() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for e in entries.flatten() {
@@ -389,8 +380,9 @@ mod tests {
     }
 
     fn good(v: &str) -> ApiRelease {
-        let url = format!("https://github.com/{REPO}/releases/download/v{v}/lattice-setup-{v}.exe");
-        release(&format!("v{v}"), &format!("lattice-setup-{v}.exe"), &url, Some(DIGEST))
+        let name = crate::platform::update::asset_name(v);
+        let url = format!("https://github.com/{REPO}/releases/download/v{v}/{name}");
+        release(&format!("v{v}"), &name, &url, Some(DIGEST))
     }
 
     #[test]
@@ -410,7 +402,8 @@ mod tests {
     fn newer_release_is_offered() {
         let r = validate(good("0.7.0"), (0, 6, 1)).unwrap().unwrap();
         assert_eq!(r.version, (0, 7, 0));
-        assert_eq!(r.url, format!("https://github.com/{REPO}/releases/download/v0.7.0/lattice-setup-0.7.0.exe"));
+        let name = crate::platform::update::asset_name("0.7.0");
+        assert_eq!(r.url, format!("https://github.com/{REPO}/releases/download/v0.7.0/{name}"));
         assert_eq!(r.sha256[0], 0x1e);
     }
 
@@ -427,7 +420,7 @@ mod tests {
     fn suspicious_assets_are_refused() {
         let cur = (0, 6, 1);
         let v = "0.7.0";
-        let name = format!("lattice-setup-{v}.exe");
+        let name = crate::platform::update::asset_name(v);
         let url = format!("https://github.com/{REPO}/releases/download/v{v}/{name}");
         // Elsewhere, over HTTP, or from another repo.
         for bad in [
@@ -440,8 +433,12 @@ mod tests {
         // No digest, or not a SHA-256 one.
         assert!(validate(release("v0.7.0", &name, &url, None), cur).is_err());
         assert!(validate(release("v0.7.0", &name, &url, Some("md5:abc")), cur).is_err());
-        // Not our installer's name.
+        // Not our asset's name, or the other OS's.
         assert!(validate(release("v0.7.0", "setup.exe", &url, Some(DIGEST)), cur).is_err());
+        for other in [format!("lattice-setup-{v}.exe"), format!("lattice-{v}-macos.dmg")].into_iter().filter(|n| *n != name) {
+            let url = format!("https://github.com/{REPO}/releases/download/v{v}/{other}");
+            assert!(validate(release("v0.7.0", &other, &url, Some(DIGEST)), cur).is_err(), "{other}");
+        }
         // Oversized.
         let mut big = good(v);
         big.assets[0].size = MAX_INSTALLER + 1;
@@ -449,7 +446,7 @@ mod tests {
     }
 
     /// Talks to GitHub: `cargo test --bin lattice live_ -- --ignored`. Treats the latest
-    /// release as new and downloads and verifies its installer (without running it).
+    /// release as new and downloads and verifies its asset (without installing it).
     #[test]
     #[ignore]
     fn live_latest_release_downloads_and_verifies() {

@@ -8,7 +8,8 @@
 #
 # The app is signed ad hoc unless CODESIGN_IDENTITY names a Developer ID certificate in the
 # keychain. Ad hoc means Gatekeeper asks before the first start, and macOS forgets the
-# Accessibility permission after every update (it is tied to the exact signature).
+# Accessibility permission after every update (it is tied to the exact signature); the updater
+# resets it so the new version can ask again (src/platform/macos/update.rs).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"

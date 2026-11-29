@@ -17,7 +17,8 @@
 //! - `ipc`: the transport under `lattice msg/query/subscribe`;
 //! - `control`: the tour and the settings window talking to the running lattice;
 //! - `process`: starting programs, one instance at a time, consoles, DPI;
-//! - `paths`: where config and data live; `update`: where the installer put lattice.
+//! - `paths`: where config and data live; `update`: where the installer put lattice, and
+//!   installing a downloaded release over it.
 
 use crate::layout::Rect;
 
