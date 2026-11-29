@@ -19,6 +19,7 @@ use crate::platform::win;
 
 struct Theme {
     bg: Color,
+    bg_alpha: f32,
     fg: Color,
     muted: Color,
     accent: Color,
@@ -369,7 +370,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
         .child(anchored(stats.key("stats"), Anchor::Stats));
 
     let left = row().gap(10.0).center_y().child(anchored(spaces.key("spaces"), Anchor::Workspaces));
-    col().w_full().h_full().fill(t.bg).child(anchored(
+    col().w_full().h_full().fill(t.bg.alpha(t.bg_alpha)).child(anchored(
         row().key("bar").w_full().h_full().px(8.0).gap(8.0).center_y().child(left).child(middle).child(right),
         Anchor::Bar,
     ))
@@ -402,8 +403,12 @@ pub fn window(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
 /// Sets the theme and config statics from the bar's config; returns its font families.
 fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
+    let (opacity, _acrylic) = bar_cfg.surface();
+    let bg_alpha = if cfg!(windows) { opacity } else { 1.0 };
     let _ = THEME.set(Theme {
-        bg: color(&bar_cfg.background, color(&fallback.background, Color::default())),
+        // Keep `bg` opaque for focused-pill text; the bar background uses `bg.alpha(bg_alpha)`.
+        bg: color(&bar_cfg.background, color(&fallback.background, Color::default())).alpha(1.0),
+        bg_alpha,
         fg: color(&bar_cfg.foreground, color(&fallback.foreground, Color::default())),
         muted: color(&bar_cfg.muted, color(&fallback.muted, Color::default())),
         accent: color(&bar_cfg.accent, color(&fallback.accent, Color::default())),
@@ -416,6 +421,9 @@ fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
 
 fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     let height = bar_cfg.height;
+    let (opacity, acrylic) = bar_cfg.surface();
+    let transparent = cfg!(windows) && (acrylic || opacity < 1.0);
+    let apply_acrylic = cfg!(windows) && acrylic;
     let families = init_statics(bar_cfg);
 
     let monitors = win::monitors();
@@ -427,9 +435,13 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     let _ = ORIGIN.set((work.x, work.y, primary.scale));
     let phys_h = (height * primary.scale).round() as u32;
     log::info!("bar at ({}, {}) {}x{} (scale {})", work.x, work.y, work.w, phys_h, primary.scale);
+    if transparent {
+        log::info!("bar surface: opacity {opacity:.2}, acrylic {apply_acrylic}");
+    }
 
     let options = WindowOptions {
         borderless: true,
+        transparent,
         always_on_top: true,
         resizable: false,
         position: Some((work.x, work.y)),
@@ -450,6 +462,11 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     // out of Cmd+` cycling.
     .macos_window(rune::MacWindowOptions::default().level(MAC_STATUS_LEVEL).collection_behavior(MAC_ON_EVERY_SPACE).shadow(false))
     .open_inactive()
+    .on_window(move |w| {
+        if apply_acrylic {
+            let _ = w.with_raw_handle(|h| win::enable_acrylic(h.as_raw()));
+        }
+    })
     // Closing the bar quits lattice, and Rune may end the process right after, or on
     // logoff/shutdown: put every window lattice hid back on screen first.
     .on_close(|_, tx| {
@@ -556,7 +573,7 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
     let c = cfg();
     let pill_h = (c.height - 8.0).max(14.0);
     let mut spaces = row().key("pill").px(4.0).py(4.0).gap(6.0).center_y().radius(pill_h / 2.0 + 4.0)
-        .fill(t.bg)
+        .fill(t.bg.alpha(t.bg_alpha))
         .shadow(4.0, 16.0, Color::BLACK.alpha(0.35))
         .opacity(if s.pill.on { 1.0 } else { 0.0 })
         .opacity_motion(rune::Curve::ease_in_out(if s.pill.on { PILL_FADE_IN_S } else { PILL_FADE_OUT_S }));

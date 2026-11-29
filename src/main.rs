@@ -130,19 +130,22 @@ fn bar_preview(bar_cfg: config::Bar) {
 fn launcher_options(cfg: &config::Config) -> launcher::Options {
     let (bar, fallback) = (&cfg.bar, config::Bar::default());
     let pick = |set: &str, default: &str| bar::color(set, bar::color(default, rune::Color::default()));
+    let (opacity, acrylic) = cfg.launcher.surface(bar);
     launcher::Options {
         style: launcher::Style {
-            background: pick(&bar.background, &fallback.background),
+            background: pick(&bar.background, &fallback.background).alpha(1.0),
             surface: pick(&bar.occupied, &fallback.occupied),
             foreground: pick(&bar.foreground, &fallback.foreground),
             muted: pick(&bar.muted, &fallback.muted),
             accent: pick(&bar.accent, &fallback.accent),
         },
+        opacity,
+        acrylic,
         families: bar::font_families(&bar.font),
         width: cfg.launcher.width,
         max_results: cfg.launcher.max_results,
         data_dir: config::config_dir(),
-        clean_env: vec![CPU_FIRST_ENV.to_string()],
+        clean_env: vec![CPU_FIRST_ENV.to_string(), WHOLE_FRAMES_ENV.to_string()],
         files: file_options(&cfg.launcher),
         windows: launcher::WindowSearch {
             prefix: cfg.launcher.window_prefix.trim().to_string(),
@@ -253,6 +256,27 @@ fn expand_env(s: &str) -> String {
 
 /// Rune's switch for drawing on the CPU (see `main`).
 pub const CPU_FIRST_ENV: &str = "RUNE_CPU_FIRST";
+/// Rune's switch to redraw whole GPU frames instead of partial damage (avoids ghosted text on
+/// transparent surfaces where `arm_damage`'s source-over clear has alpha 0).
+pub const WHOLE_FRAMES_ENV: &str = "RUNE_WHOLE_FRAMES";
+
+/// Sets `RUNE_WHOLE_FRAMES=1` on Windows when either the bar or launcher is translucent, before
+/// spawning worker threads.
+fn set_whole_frames_if_translucent(bar: &config::Bar, launcher: Option<&config::Launcher>) {
+    if !cfg!(windows) || std::env::var_os(WHOLE_FRAMES_ENV).is_some() {
+        return;
+    }
+    let (bo, ba) = bar.surface();
+    let bar_translucent = bar.enabled && (ba || bo < 1.0);
+    let launcher_translucent = launcher.is_some_and(|l| {
+        let (lo, la) = l.surface(bar);
+        l.enabled && (la || lo < 1.0)
+    });
+    if bar_translucent || launcher_translucent {
+        // SAFETY: called on the main thread before spawning any worker threads.
+        unsafe { std::env::set_var(WHOLE_FRAMES_ENV, "1") };
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -300,7 +324,9 @@ fn main() {
         return;
     }
     if has("--bar-preview") {
-        bar_preview(config::load().bar);
+        let cfg = config::load();
+        set_whole_frames_if_translucent(&cfg.bar, None);
+        bar_preview(cfg.bar);
         return;
     }
     if has("--update-preview") {
@@ -315,7 +341,9 @@ fn main() {
         let num = |flag: &str, default: u64| {
             args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(default)
         };
-        let opts = launcher_options(&config::load());
+        let cfg = config::load();
+        set_whole_frames_if_translucent(&cfg.bar, Some(&cfg.launcher));
+        let opts = launcher_options(&cfg);
         let ms = std::time::Duration::from_millis;
         launcher::bench(opts, num("--cycles", 8) as usize, ms(num("--gap", 1000)), ms(num("--settle", 250)));
         return;
@@ -353,6 +381,7 @@ fn main() {
     // Bring back anything a killed or crashed previous run left hidden.
     shared::recover_hidden_from_last_run();
     let cfg = config::load();
+    set_whole_frames_if_translucent(&cfg.bar, Some(&cfg.launcher));
     log::info!("config: {}", config::config_path().display());
     let bar_cfg = cfg.bar.clone();
     let launcher_opts = cfg.launcher.enabled.then(|| launcher_options(&cfg));

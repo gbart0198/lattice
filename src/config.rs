@@ -148,10 +148,28 @@ pub struct Bar {
     pub muted: String,
     pub accent: String,
     pub occupied: String,
+    /// Background opacity (0.0-1.0, Windows only; default 1.0 stays on the CPU renderer).
+    pub opacity: f32,
+    /// Windows 11 Acrylic frosted-glass backdrop behind the bar (Windows only; uses GPU memory).
+    pub acrylic: bool,
 }
 
 pub const BAR_STYLE_BAR: &str = "bar";
 pub const BAR_STYLE_PILL: &str = "pill";
+/// Opacity used when `acrylic = true` while `opacity` is still `1.0`, so the blur shows through.
+pub const DEFAULT_ACRYLIC_OPACITY: f32 = 0.8;
+
+/// Effective `(opacity, acrylic)` for a window background: `opacity` is clamped to `0.0..=1.0`,
+/// and turning `acrylic` on while `opacity` is still `1.0` uses `DEFAULT_ACRYLIC_OPACITY` so
+/// the blur shows through.
+pub fn resolve_surface(opacity: f32, acrylic: bool) -> (f32, bool) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if acrylic && opacity >= 1.0 {
+        (DEFAULT_ACRYLIC_OPACITY, true)
+    } else {
+        (opacity, acrylic)
+    }
+}
 
 impl Bar {
     /// The bar is a pill that only shows on a workspace change (`style = "pill"`).
@@ -162,6 +180,11 @@ impl Bar {
     /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
     pub fn reserves_space(&self) -> bool {
         self.enabled && !self.is_pill()
+    }
+
+    /// Resolved `(opacity, acrylic)` for the bar surface.
+    pub fn surface(&self) -> (f32, bool) {
+        resolve_surface(self.opacity, self.acrylic)
     }
 }
 
@@ -186,6 +209,8 @@ impl Default for Bar {
             muted: "#7f849c".into(),
             accent: "#89b4fa".into(),
             occupied: "#313244".into(),
+            opacity: 1.0,
+            acrylic: false,
         }
     }
 }
@@ -276,6 +301,24 @@ pub struct Launcher {
     pub index_roots: Vec<String>,
     /// Folder names that index skips, anywhere.
     pub index_exclude: Vec<String>,
+    /// Optional overrides of `[bar]`'s `opacity` and `acrylic` (Windows only).
+    pub opacity: Option<f32>,
+    pub acrylic: Option<bool>,
+}
+
+impl Launcher {
+    /// Resolved `(opacity, acrylic)` for the launcher: inherits from `bar`, with optional
+    /// `[launcher]` overrides. Explicitly setting `opacity = 1.0` without `acrylic = true`
+    /// keeps the launcher opaque even when the bar uses acrylic.
+    pub fn surface(&self, bar: &Bar) -> (f32, bool) {
+        let opacity = self.opacity.unwrap_or(bar.opacity);
+        let acrylic = if self.opacity.is_some_and(|o| o >= 1.0) && self.acrylic.is_none() {
+            false
+        } else {
+            self.acrylic.unwrap_or(bar.acrylic)
+        };
+        resolve_surface(opacity, acrylic)
+    }
 }
 
 impl Default for Launcher {
@@ -294,6 +337,8 @@ impl Default for Launcher {
             folder_ctrl_enter: "copy-path".into(),
             index_roots: Vec::new(),
             index_exclude: default_index_exclude(),
+            opacity: None,
+            acrylic: None,
         }
     }
 }
@@ -957,6 +1002,60 @@ mod tests {
         let r = Rule { exe: Some("calc.exe".into()), ..Default::default() };
         assert!(r.matches("Calc.exe", "x", "y"));
         assert!(!r.matches("notepad.exe", "x", "y"));
+    }
+
+    #[test]
+    fn bar_and_launcher_surface_defaults_and_inheritance() {
+        let def = Config::default();
+        assert_eq!(def.bar.surface(), (1.0, false));
+        assert_eq!(def.launcher.surface(&def.bar), (1.0, false));
+
+        // Enabling acrylic on the bar with default opacity 1.0 uses DEFAULT_ACRYLIC_OPACITY.
+        let mut cfg = Config::default();
+        cfg.bar.acrylic = true;
+        assert_eq!(cfg.bar.surface(), (DEFAULT_ACRYLIC_OPACITY, true));
+        assert_eq!(cfg.launcher.surface(&cfg.bar), (DEFAULT_ACRYLIC_OPACITY, true));
+
+        // Opacity-only transparency inherits into launcher.
+        cfg.bar.acrylic = false;
+        cfg.bar.opacity = 0.85;
+        assert_eq!(cfg.bar.surface(), (0.85, false));
+        assert_eq!(cfg.launcher.surface(&cfg.bar), (0.85, false));
+
+        // Explicitly setting launcher opacity = 1.0 without acrylic = true keeps launcher opaque.
+        cfg.bar.opacity = 0.8;
+        cfg.bar.acrylic = true;
+        cfg.launcher.opacity = Some(1.0);
+        cfg.launcher.acrylic = None;
+        assert_eq!(cfg.launcher.surface(&cfg.bar), (1.0, false));
+
+        // Launcher can opt into acrylic while the bar stays opaque.
+        cfg.bar.opacity = 1.0;
+        cfg.bar.acrylic = false;
+        cfg.launcher.opacity = None;
+        cfg.launcher.acrylic = Some(true);
+        assert_eq!(cfg.bar.surface(), (1.0, false));
+        assert_eq!(cfg.launcher.surface(&cfg.bar), (DEFAULT_ACRYLIC_OPACITY, true));
+
+        // Out-of-range values clamp cleanly.
+        assert_eq!(resolve_surface(-0.5, false), (0.0, false));
+        assert_eq!(resolve_surface(1.5, false), (1.0, false));
+        assert_eq!(resolve_surface(1.5, true), (DEFAULT_ACRYLIC_OPACITY, true));
+
+        // TOML parsing works for both [bar] and [launcher].
+        let parsed = toml::from_str::<Config>(
+            r#"
+            [bar]
+            opacity = 0.72
+            acrylic = true
+            [launcher]
+            opacity = 0.9
+            acrylic = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(parsed.bar.surface(), (0.72, true));
+        assert_eq!(parsed.launcher.surface(&parsed.bar), (0.9, false));
     }
 
     #[test]

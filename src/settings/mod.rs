@@ -88,6 +88,8 @@ struct S {
     muted: TextEdit,
     accent: TextEdit,
     occupied: TextEdit,
+    bar_opacity: f32,
+    bar_acrylic: bool,
     // [border]
     border_enabled: bool,
     border_width: f32,
@@ -182,6 +184,8 @@ fn init() -> S {
         muted: TextEdit::new(b.muted.clone()),
         accent: TextEdit::new(b.accent.clone()),
         occupied: TextEdit::new(b.occupied.clone()),
+        bar_opacity: b.opacity.clamp(0.0, 1.0),
+        bar_acrylic: b.acrylic,
         border_enabled: br.enabled,
         border_width: br.width,
         border_radius: br.radius,
@@ -210,12 +214,12 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_height, s.font_size, s.clock_format.text, s.show_title, s.show_cpu, s.show_memory,
         s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text, s.muted.text,
-        s.accent.text, s.occupied.text, s.border_enabled, s.border_width, s.border_radius, s.border_color.text,
-        s.glow, s.glow_opacity, 0
+        s.accent.text, s.occupied.text, round2(s.bar_opacity), s.bar_acrylic,
+        s.border_enabled, s.border_width, s.border_radius, s.border_color.text, s.glow, s.glow_opacity, 0
     )
 }
 
@@ -416,6 +420,8 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "bar", "muted", s.muted.text.trim());
     set(&mut doc, "bar", "accent", s.accent.text.trim());
     set(&mut doc, "bar", "occupied", s.occupied.text.trim());
+    set(&mut doc, "bar", "opacity", round2(s.bar_opacity));
+    set(&mut doc, "bar", "acrylic", s.bar_acrylic);
 
     set(&mut doc, "border", "enabled", s.border_enabled);
     set(&mut doc, "border", "width", s.border_width.round() as i64);
@@ -760,7 +766,7 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
         });
         color_rows.push(r);
     }
-    vec![
+    let mut sections = vec![
         section(p, "bar-sec", "", vec![
             bar_preview(s, p),
             toggle(p, "bar-on", "Show the bar", None, s.bar_enabled, |s| &mut s.bar_enabled),
@@ -772,7 +778,30 @@ fn bar_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
         ]),
         section(p, "bar-show-sec", "Show", vec![show]),
         section(p, "bar-colors", "Colours", color_rows),
-    ]
+    ];
+    if cfg!(windows) {
+        let acrylic = setting_row(
+            p,
+            "bar-acrylic",
+            "Acrylic blur",
+            Some("Frosted glass behind the bar and launcher (uses ~125-150 MB extra GPU memory; restart required)"),
+            Switch::new(s.bar_acrylic)
+                .label("Acrylic blur")
+                .hide_label()
+                .on_toggle(|s: &mut S| {
+                    s.bar_acrylic = !s.bar_acrylic;
+                    if s.bar_acrylic && s.bar_opacity >= 0.99 {
+                        s.bar_opacity = config::DEFAULT_ACRYLIC_OPACITY;
+                    }
+                })
+                .build(&k),
+        );
+        sections.push(section(p, "bar-surface", "Transparency", vec![
+            slider(p, "bar-opacity", "Opacity", s.bar_opacity, 0.2, 1.0, 0.05, pct, |s| &mut s.bar_opacity),
+            acrylic,
+        ]));
+    }
+    sections
 }
 
 /// The bar drawn small with the settings on this tab: its colours, height, font, and what it
@@ -806,6 +835,8 @@ fn bar_preview(s: &S, p: &P) -> El {
         stats = stats.child(stat("BAT", "80%"));
     }
     stats = stats.child(text("16:20").font(font(650.0)).color(fg));
+    let (op, _) = config::resolve_surface(s.bar_opacity, s.bar_acrylic);
+    let bar_bg = bg.alpha(if cfg!(windows) { op } else { 1.0 });
     let bar = row()
         .w_full()
         .h(h)
@@ -813,7 +844,7 @@ fn bar_preview(s: &S, p: &P) -> El {
         .gap(8.0)
         .center_y()
         .radius(radius::MD)
-        .fill(bg)
+        .fill(bar_bg)
         .opacity(if s.bar_enabled { 1.0 } else { 0.4 })
         .child(spaces)
         .child(text(title).grow(1.0).shrink().truncate().align(rune::Align::Center).font(font(500.0)).color(fg))

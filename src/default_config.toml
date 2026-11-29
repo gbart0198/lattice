@@ -69,6 +69,12 @@ foreground = "#cdd6f4"
 muted = "#7f849c"
 accent = "#89b4fa"
 occupied = "#313244"
+# Windows only: background opacity (0.0-1.0) and Windows 11 Acrylic blur behind the bar
+# (both are inherited by [launcher]). Leaving them at 1.0 / false keeps lattice on the CPU
+# renderer (~26-40 MB private RAM); enabling transparency or acrylic opens a GPU surface
+# (~155-182 MB private RAM, +~125-150 MB).
+opacity = 1.0
+acrylic = false
 
 [border]
 # Glowing frame around the focused window (drawn with Rune on a click-through overlay).
@@ -99,6 +105,9 @@ enabled = true
 # Width in logical pixels, and how many results show at once.
 width = 680
 max_results = 8
+# Optional overrides for `[bar]`'s `opacity` and `acrylic` (Windows only).
+# opacity = 0.85
+# acrylic = true
 
 # File search: type the prefix and a space ("f report") to search files and folders instead
 # of apps; Backspace on an empty field goes back. It uses the OS's file search when it's

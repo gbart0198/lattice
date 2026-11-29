@@ -344,6 +344,11 @@ The bar shows your workspaces with the icons of the apps on each. Set `app_displ
 `"names"` or `"both"` to show names instead of or as well as icons. Click a workspace to switch
 to it, and click the layout icon next to the CPU reading to cycle the layout. Choose its font
 with `font` (any installed family; empty means the built-in Inter) and its size with `font_size`.
+On Windows, `opacity` (`0.0`–`1.0`, default `1.0`) and `acrylic = true` add background
+translucency and Acrylic frosted-glass blur (inherited by the launcher; turning `acrylic` on at
+`opacity = 1.0` defaults opacity to `0.8`). The default opaque bar stays on the CPU renderer
+(~26 MB private RAM); enabling transparency or acrylic opens a GPU surface (~155–182 MB private
+RAM, +~125–150 MB).
 
 While a fullscreen app (a game, a video, a browser in F11) is in front on the primary monitor,
 the bar hides and stops redrawing, so it costs the game nothing. It comes back when you switch
@@ -416,8 +421,9 @@ Win+Space opens a search box in the middle of the focused monitor. It lists ever
 Start menu's "All apps" (desktop and Store apps), matched fuzzily as you type: `vsc` finds
 Visual Studio Code, `term` finds Terminal. Apps you launch often rise to the top, and with an
 empty search the list shows them first. ↑/↓ (or Ctrl+N / Ctrl+P) pick, Enter opens, Escape
-clears the search and then closes; clicking elsewhere closes it too. It wears the bar's colours
-and font; set its `width`, the number of `max_results`, or turn it off in `[launcher]`. The
+clears the search and then closes; clicking elsewhere closes it too. It wears the bar's colours,
+font, `opacity` and `acrylic` settings (each can also be overridden under `[launcher]` on
+Windows); set its `width`, the number of `max_results`, or turn it off in `[launcher]`. The
 launch counts live in `%APPDATA%\lattice\launcher-history.tsv`.
 
 Win+J opens it searching windows instead: every window lattice manages, on any workspace or

@@ -503,3 +503,62 @@ pub fn monitor_of(hwnd: Hwnd) -> isize {
 pub fn monitor_at(p: (i32, i32)) -> isize {
     unsafe { MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST).0 as isize }
 }
+
+/// Applies Windows Acrylic blur behind the window (`SetWindowCompositionAttribute` with
+/// `ACCENT_ENABLE_ACRYLICBLURBEHIND`). Used on stationary, non-resizable windows (the bar)
+/// because Windows 11's `DWMWA_SYSTEMBACKDROP_TYPE` falls back to a solid fill when a window is
+/// unfocused (and the bar uses `WS_EX_NOACTIVATE`).
+pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+
+    let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
+    let hwnd = HWND(handle.hwnd.get() as *mut c_void);
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        data: *mut c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            log::warn!("acrylic: user32.dll not loaded");
+            return;
+        };
+        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            log::warn!("acrylic: SetWindowCompositionAttribute unavailable");
+            return;
+        };
+        let set_attr: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+        // Minimal non-zero alpha (0x01) avoids the Win10/11 alpha==0 acrylic bug while letting
+        // Rune's own translucent background fill supply the exact tint and opacity.
+        let mut policy = AccentPolicy {
+            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            accent_flags: 2,
+            gradient_color: 0x0100_0000,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            data: (&raw mut policy).cast(),
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        if !set_attr(hwnd, &mut data).as_bool() {
+            log::warn!("acrylic: SetWindowCompositionAttribute failed");
+        }
+    }
+}

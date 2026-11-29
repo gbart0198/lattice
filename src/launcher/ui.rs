@@ -39,10 +39,10 @@ const ICON: f32 = 28.0;
 /// Decoded icons kept beyond the ones on screen.
 const ICON_CACHE: usize = 64;
 
-static STYLE: OnceLock<(Style, usize)> = OnceLock::new();
+static STYLE: OnceLock<(Style, usize, f32)> = OnceLock::new();
 
-pub fn set_style(style: Style, max_results: usize) {
-    let _ = STYLE.set((style, max_results.clamp(1, 20)));
+pub fn set_style(style: Style, max_results: usize, bg_alpha: f32) {
+    let _ = STYLE.set((style, max_results.clamp(1, 20), bg_alpha.clamp(0.0, 1.0)));
 }
 
 pub fn style() -> &'static Style {
@@ -51,6 +51,20 @@ pub fn style() -> &'static Style {
 
 pub(super) fn max_results() -> usize {
     STYLE.get().map_or(8, |s| s.1)
+}
+
+fn bg_alpha() -> f32 {
+    STYLE.get().map_or(1.0, |s| s.2)
+}
+
+fn row_fill(on: bool, t: &Style) -> Color {
+    if !on {
+        Color::TRANSPARENT
+    } else if bg_alpha() < 1.0 {
+        t.surface.alpha(0.75)
+    } else {
+        t.surface
+    }
 }
 
 /// The window height that fits `rows` results.
@@ -735,7 +749,7 @@ fn build(s: &State, _cx: &mut Cx<State>) -> El {
     col()
         .w_full()
         .h_full()
-        .fill(t.background)
+        .fill(t.background.alpha(bg_alpha()))
         .child(header)
         .child(hairline(t))
         .child(body)
@@ -867,7 +881,7 @@ fn window_row(s: &State, i: usize, hit: &WindowHit, monitors: bool, t: &Style) -
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, icon_id.as_deref().unwrap_or(""), initial, t))
@@ -927,7 +941,7 @@ fn command_row(s: &State, i: usize, entry: &Entry, positions: &[usize], t: &Styl
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, "", initial, t))
@@ -1045,7 +1059,7 @@ fn setup_row(s: &State, i: usize, entry: &SetupEntry, positions: &[usize], t: &S
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(thumbs)
@@ -1129,7 +1143,7 @@ fn file_row(s: &State, i: usize, hit: &FileHit, t: &Style) -> El {
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
         .child(icon_or_tile(s, &hit.path, initial, t))
@@ -1178,7 +1192,7 @@ fn result_row(s: &State, i: usize, hit: &Hit, t: &Style) -> El {
         .gap(14.0)
         .radius(10.0)
         .center_y()
-        .fill(if on { t.surface } else { Color::TRANSPARENT })
+        .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.launch(i, tx))
         .child(icon_or_tile(s, &app.id, app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), t))
@@ -1250,12 +1264,13 @@ fn footer(s: &State, t: &Style) -> El {
         hints = hints.child(hint("Open", &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
     }
     hints = hints.child(hint("Close", &["esc"], t));
+    let footer_fill = if bg_alpha() < 1.0 { t.surface.alpha(0.28) } else { t.background.mix(t.surface, 0.35) };
     row()
         .w_full()
         .h(FOOTER)
         .px(16.0)
         .center_y()
-        .fill(t.background.mix(t.surface, 0.35))
+        .fill(footer_fill)
         .child(brand)
         .child(spacer())
         .child(hints)

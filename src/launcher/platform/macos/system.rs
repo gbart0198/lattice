@@ -234,7 +234,7 @@ pub fn is_foreground(_hwnd: isize) -> bool {
     false
 }
 
-pub fn style_window(_hwnd: isize, _border: [u8; 3]) {}
+pub fn style_window(_hwnd: isize, _border: [u8; 3], _transparent: bool, _acrylic: bool) {}
 
 #[cfg(test)]
 mod tests {

@@ -70,6 +70,10 @@ pub struct Style {
 
 pub struct Options {
     pub style: Style,
+    /// Window background opacity (0.0-1.0, Windows only; 1.0 stays on the CPU renderer).
+    pub opacity: f32,
+    /// Windows 11 Acrylic frosted-glass backdrop behind the launcher (Windows only).
+    pub acrylic: bool,
     /// Rune's (sans, mono) font family lists.
     pub families: (&'static str, &'static str),
     /// Window width in logical pixels.
@@ -223,7 +227,18 @@ static REVEALING: AtomicBool = AtomicBool::new(false);
 pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let (jobs, rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    ui::set_style(opts.style, opts.max_results);
+    let (opacity, acrylic) = if cfg!(windows) {
+        let opacity = opts.opacity.clamp(0.0, 1.0);
+        if opts.acrylic && opacity >= 1.0 { (0.8, true) } else { (opacity, opts.acrylic) }
+    } else {
+        (1.0, false)
+    };
+    let transparent = acrylic || opacity < 1.0;
+    let bg_alpha = if transparent { opacity } else { 1.0 };
+    if transparent {
+        log::info!("launcher surface: opacity {opacity:.2}, acrylic {acrylic}");
+    }
+    ui::set_style(opts.style, opts.max_results, bg_alpha);
     let history = rank::History::load(opts.data_dir.join("launcher-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(opts.data_dir.join("launcher-file-history.tsv"))));
     let (searcher, search_rx) = files::searcher();
@@ -251,13 +266,13 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         .init(move || ui::State::new(history, state_jobs, ui_files, ui_windows, ui_commands, ui_setups))
         .on_focus(ui::on_focus)
         .on_frame_drawn(|_| reveal())
-        .on_window(|w| {
+        .on_window(move |w| {
             let hwnd = w.with_raw_handle(|h| system::window_id(h.as_raw()));
             if let Ok(hwnd) = hwnd
                 && hwnd != 0
             {
                 HWND.store(hwnd, Ordering::SeqCst);
-                system::style_window(hwnd, srgb(ui::style().surface));
+                system::style_window(hwnd, srgb(ui::style().surface), transparent, acrylic);
             }
         });
     let handle = app.handle();
@@ -281,14 +296,16 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let options = WindowOptions {
         visible: false,
         borderless: true,
+        transparent,
         always_on_top: true,
         resizable: false,
         min_size: Some((0.0, 0.0)),
-        // Opaque on purpose: Rune paints opaque windows on the CPU, and a transparent one
-        // would start a GPU device (tens of MB) for a search box. DWM rounds the corners.
+        // Opaque by default: Rune paints opaque windows on the CPU (~26-40 MB), whereas a
+        // transparent or acrylic window starts a GPU device (~125-150 MB extra) when opted in.
+        // DWM rounds the corners.
         ..Default::default()
     }
-    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true))
+    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(!transparent))
     // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
     // it) to the front, so Escape hands the keys straight back.
     // Pop-up menu level: above the focus border (floating) and the bar (status).
@@ -301,7 +318,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
 pub fn preview(opts: Options) {
     let (jobs, _rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    ui::set_style(opts.style, opts.max_results);
+    ui::set_style(opts.style, opts.max_results, 1.0);
     let history = rank::History::load(std::env::temp_dir().join("lattice-preview-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(std::env::temp_dir().join("lattice-preview-files.tsv"))));
     let (searcher, _search_rx) = files::searcher();

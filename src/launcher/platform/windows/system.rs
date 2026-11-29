@@ -405,12 +405,15 @@ pub fn is_foreground(hwnd: isize) -> bool {
     unsafe { GetForegroundWindow().0 as isize == hwnd }
 }
 
-/// Windows 11 chrome for the borderless launcher: rounded corners and a hairline border in
-/// `border` (sRGB), drawn by DWM outside our pixels so they cost nothing to paint.
-pub fn style_window(hwnd: isize, border: [u8; 3]) {
+/// Windows 11 chrome for the borderless launcher: rounded corners, a hairline border in
+/// `border` (sRGB), drop shadow on transparent windows (without winit's 1px top inset that
+/// exposes DWM's close button), and optional Acrylic blur behind the window.
+pub fn style_window(hwnd: isize, border: [u8; 3], transparent: bool, acrylic: bool) {
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
     };
+    use windows::Win32::UI::Controls::MARGINS;
     let h = HWND(hwnd as *mut c_void);
     let corner = DWMWCP_ROUND;
     // COLORREF is 0x00BBGGRR.
@@ -418,6 +421,85 @@ pub fn style_window(hwnd: isize, border: [u8; 3]) {
     unsafe {
         let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const c_void, 4);
         let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &colour as *const _ as *const c_void, 4);
+        if transparent {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_SYSMENU,
+            };
+            // Strip `WS_SYSMENU` so DWM doesn't paint a tool-window close `[x]` button over the
+            // extended frame when `WS_EX_NOREDIRECTIONBITMAP` is active.
+            let style = GetWindowLongPtrW(h, GWL_STYLE);
+            let next = style & !(WS_SYSMENU.0 as isize);
+            if next != style {
+                SetWindowLongPtrW(h, GWL_STYLE, next);
+                let _ = SetWindowPos(
+                    h,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
+            let _ = DwmExtendFrameIntoClientArea(h, &margins);
+        }
+    }
+    if acrylic {
+        enable_acrylic(h);
+    }
+}
+
+/// Applies Windows Acrylic blur behind `hwnd` (`SetWindowCompositionAttribute`). Kept local to
+/// `launcher` so `launcher/` imports nothing from the rest of `lattice`.
+fn enable_acrylic(hwnd: HWND) {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{BOOL, s, w};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        data: *mut c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            log::warn!("launcher acrylic: user32.dll not loaded");
+            return;
+        };
+        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            log::warn!("launcher acrylic: SetWindowCompositionAttribute unavailable");
+            return;
+        };
+        let set_attr: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+        let mut policy = AccentPolicy {
+            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            accent_flags: 2,
+            gradient_color: 0x0100_0000,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            data: (&raw mut policy).cast(),
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        if !set_attr(hwnd, &mut data).as_bool() {
+            log::warn!("launcher acrylic: SetWindowCompositionAttribute failed");
+        }
     }
 }
 

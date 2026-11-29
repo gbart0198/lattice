@@ -150,7 +150,7 @@ pub fn window(style: Style, families: (&'static str, &'static str)) -> rune::Any
                 _ => 0,
             }) && hwnd != 0
             {
-                crate::launcher::style_window(hwnd, border);
+                crate::launcher::style_window(hwnd, border, false, false);
             }
         });
     let _ = APP.set(app.handle());
