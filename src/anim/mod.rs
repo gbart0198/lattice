@@ -18,7 +18,10 @@
 //!
 //! This file is the timing, curves and bookkeeping, the same on every OS; the previews and the
 //! frame clock are the OS back end's (`platform::anim`, the Windows one described above). A back
-//! end that can't preview a window makes it move instantly.
+//! end that can't preview a window makes it move instantly, unless it can step it instead
+//! (`Stepping`: macOS without the Screen Recording permission). A stepped window is the one
+//! exception to "nothing is ever stepped": the real window moves a few times along the same
+//! curve, and only while few windows move at once.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -144,6 +147,16 @@ pub const WARMUP: Duration = Duration::from_millis(50);
 /// A live preview's handle (a DWM thumbnail).
 pub type Thumb = isize;
 
+/// How a back end that can't preview a window moves it instead: the real window, a step every
+/// `every` along the glide's curve. Each step is a real move the app lays itself out for, so
+/// steps come far apart (a few per glide) and only `max` windows step at once; when more than
+/// that start together, all of them move at once instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stepping {
+    pub every: Duration,
+    pub max: usize,
+}
+
 /// What the animator needs from the OS (the real one is `platform::anim::Native`; tests record
 /// calls).
 pub trait Backend {
@@ -162,6 +175,12 @@ pub trait Backend {
     fn place(&mut self, h: WindowId, r: Rect);
     /// Whether the real window is at `r` yet (moves reach apps asynchronously).
     fn arrived(&self, h: WindowId, r: Rect) -> bool;
+    /// Whether a window `preview` refused can glide in steps instead (see `Stepping`). Only
+    /// moves step: a slide would carry the real window past its monitor's edge, where a
+    /// preview is cut off and a window isn't.
+    fn stepping(&self) -> Option<Stepping> {
+        None
+    }
 }
 
 /// One animation: a window's preview going from `from` to `to`.
@@ -198,6 +217,16 @@ impl Glide {
     pub fn hiding(self) -> Self {
         Self { after: After::Hide, ..self }
     }
+}
+
+/// The rect at `now` of a glide from `from` to `to`, and whether it's over.
+fn eased(from: Rect, to: Rect, start: Instant, dur: Duration, curve: Bezier, now: Instant) -> (Rect, bool) {
+    let Some(elapsed) = now.checked_duration_since(start) else { return (from, false) };
+    if elapsed >= dur || dur.is_zero() {
+        return (to, true);
+    }
+    let k = curve.at(elapsed.as_secs_f32() / dur.as_secs_f32());
+    (lerp_rect(from, to, k), false)
 }
 
 fn lerp(a: i32, b: i32, k: f32) -> i32 {
@@ -266,12 +295,33 @@ impl Anim {
 
     /// The rect at `now`, and whether the animation is over.
     fn at(&self, now: Instant) -> (Rect, bool) {
-        let Some(elapsed) = now.checked_duration_since(self.start) else { return (self.from, false) };
-        if elapsed >= self.dur || self.dur.is_zero() {
-            return (self.to, true);
+        eased(self.from, self.to, self.start, self.dur, self.curve, now)
+    }
+}
+
+/// A move without a preview: the real window goes from `from` to `to` in steps (`Stepping`).
+/// Nothing is faded or previewed; it ends with the window at `to`.
+struct Step {
+    from: Rect,
+    to: Rect,
+    start: Instant,
+    dur: Duration,
+    curve: Bezier,
+    /// Where the window was last put.
+    shown: Rect,
+    every: Duration,
+    /// When it next moves.
+    next: Instant,
+}
+
+impl Step {
+    /// Lands it now: the window goes to `to`, and the next tick reports it done.
+    fn jump<B: Backend>(&mut self, h: WindowId, backend: &mut B) {
+        if self.shown != self.to {
+            backend.place(h, self.to);
+            self.shown = self.to;
         }
-        let k = self.curve.at(elapsed.as_secs_f32() / self.dur.as_secs_f32());
-        (lerp_rect(self.from, self.to, k), false)
+        self.dur = Duration::ZERO;
     }
 }
 
@@ -286,6 +336,11 @@ const MOVE_AT: f32 = 0.6;
 
 pub struct Animator<B: Backend = platform::anim::Native> {
     anims: HashMap<WindowId, Anim>,
+    /// Windows gliding in steps, without previews.
+    steps: HashMap<WindowId, Step>,
+    /// More windows tried to step at once than the back end allows: they've all jumped to their
+    /// targets, and until the next tick (the end of this batch of moves) no window steps.
+    jumped: bool,
     /// Windows that slid away and are being hidden: made opaque once they're gone.
     unfading: Vec<(WindowId, Faded, Instant)>,
     /// The running frame clock's keep-going flag; None when no clock thread exists.
@@ -303,32 +358,51 @@ impl Animator {
 
 impl<B: Backend> Animator<B> {
     pub fn with(backend: B, wake: fn()) -> Self {
-        Self { anims: HashMap::new(), unfading: Vec::new(), clock: None, backend, wake }
+        Self { anims: HashMap::new(), steps: HashMap::new(), jumped: false, unfading: Vec::new(), clock: None, backend, wake }
     }
 
     /// Anything still to do: previews moving or landing, windows waiting to be made opaque.
     pub fn busy(&self) -> bool {
-        !self.anims.is_empty() || !self.unfading.is_empty()
+        !self.anims.is_empty() || !self.steps.is_empty() || !self.unfading.is_empty()
     }
 
     pub fn is_animating(&self, h: WindowId) -> bool {
-        self.anims.contains_key(&h)
+        self.anims.contains_key(&h) || self.steps.contains_key(&h)
     }
 
     /// Where an animating window is headed.
     pub fn target(&self, h: WindowId) -> Option<Rect> {
-        self.anims.get(&h).map(|a| a.to)
+        self.anims.get(&h).map(|a| a.to).or_else(|| self.steps.get(&h).map(|s| s.to))
     }
 
-    /// Where an animating window appears to be right now (its preview).
+    /// Where an animating window appears to be right now (its preview, or a stepped window).
     pub fn current(&self, h: WindowId) -> Option<Rect> {
-        self.anims.get(&h).map(|a| a.shown)
+        self.anims.get(&h).map(|a| a.shown).or_else(|| self.steps.get(&h).map(|s| s.shown))
     }
 
     /// Starts animating `h` (see `Glide`). A window already animating turns around from where
     /// it appears to be. False when `h` can't be animated: the caller moves it itself, at once.
     pub fn glide(&mut self, h: WindowId, g: Glide) -> bool {
         let start = Instant::now() + g.delay;
+        let steppable = g.moves && g.after == After::Nothing && g.clip.is_none();
+        if let Some(s) = self.steps.get_mut(&h) {
+            if !steppable {
+                // A stepped window that's now sliding away: it can't slide, so it lands and the
+                // caller hides it at once.
+                self.cancel(h, false);
+                return false;
+            }
+            s.from = s.shown;
+            s.to = g.to;
+            s.start = start;
+            s.dur = g.timing.dur;
+            s.curve = g.timing.curve;
+            s.next = start + s.every;
+            if self.jumped {
+                s.jump(h, &mut self.backend);
+            }
+            return true;
+        }
         if let Some(a) = self.anims.get_mut(&h) {
             if a.stage == Stage::Landing {
                 // Already made opaque: start over from here.
@@ -356,8 +430,9 @@ impl<B: Backend> Animator<B> {
             if let Some(f) = pending {
                 self.backend.unfade(h, f);
             }
+            let stepped = steppable && self.step(h, g, start);
             self.settle();
-            return false;
+            return stepped;
         };
         let Some(faded) = pending.or_else(|| self.backend.fade(h)) else {
             self.backend.drop_preview(thumb);
@@ -385,6 +460,36 @@ impl<B: Backend> Animator<B> {
         true
     }
 
+    /// Starts stepping `h` (a move `preview` refused), if the back end can and not too many
+    /// windows are stepping already. When this one is one too many, every stepping window
+    /// jumps to its target instead, and so does every move until the next tick.
+    fn step(&mut self, h: WindowId, g: Glide, start: Instant) -> bool {
+        let Some(stepping) = self.backend.stepping() else { return false };
+        if self.jumped {
+            return false;
+        }
+        if self.steps.len() >= stepping.max {
+            self.jumped = true;
+            for (&k, s) in self.steps.iter_mut() {
+                s.jump(k, &mut self.backend);
+            }
+            return false;
+        }
+        let s = Step {
+            from: g.from,
+            to: g.to,
+            start,
+            dur: g.timing.dur,
+            curve: g.timing.curve,
+            shown: g.from,
+            every: stepping.every,
+            next: start + stepping.every,
+        };
+        self.steps.insert(h, s);
+        self.ensure_clock();
+        true
+    }
+
     /// Puts `h`'s preview on top of the others (the window you moved crosses over the one it
     /// swaps with). Previews stack in the order they were made, so it gets a new one.
     pub fn raise(&mut self, h: WindowId) {
@@ -399,6 +504,12 @@ impl<B: Backend> Animator<B> {
     /// Stops animating `h`; returns what it was going to do at the end. With `hiding`, the
     /// caller is hiding it: it's made opaque again once it's gone, so it never flashes.
     pub fn cancel(&mut self, h: WindowId, hiding: bool) -> Option<After> {
+        if let Some(mut s) = self.steps.remove(&h) {
+            // Nothing to unfade: it goes where it was headed, as a cut-short preview's window does.
+            s.jump(h, &mut self.backend);
+            self.settle();
+            return Some(After::Nothing);
+        }
         let a = self.anims.remove(&h)?;
         self.backend.drop_preview(a.thumb);
         if a.moves {
@@ -447,6 +558,23 @@ impl<B: Backend> Animator<B> {
     pub fn tick(&mut self, now: Instant) -> Vec<(WindowId, After)> {
         let mut done = Vec::new();
         let mut gone = Vec::new();
+        self.jumped = false;
+        for (&h, s) in self.steps.iter_mut() {
+            let (r, finished) = eased(s.from, s.to, s.start, s.dur, s.curve, now);
+            if finished || now >= s.next {
+                if r != s.shown {
+                    self.backend.place(h, r);
+                    s.shown = r;
+                }
+                s.next = now + s.every;
+            }
+            if finished {
+                done.push((h, After::Nothing));
+            }
+        }
+        for (h, _) in &done {
+            self.steps.remove(h);
+        }
         for (h, a) in self.anims.iter_mut() {
             match a.stage {
                 Stage::Landing => {
@@ -523,6 +651,10 @@ impl<B: Backend> Animator<B> {
     /// off). Windows that slid away are returned for hiding; call `flush` after hiding them.
     pub fn finish_all(&mut self) -> Vec<(WindowId, After)> {
         let mut done = Vec::new();
+        for (h, mut s) in std::mem::take(&mut self.steps) {
+            s.jump(h, &mut self.backend);
+            done.push((h, After::Nothing));
+        }
         for (h, a) in std::mem::take(&mut self.anims) {
             self.backend.drop_preview(a.thumb);
             if a.moves {
@@ -667,6 +799,9 @@ mod tests {
         hidden: Vec<WindowId>,
         /// Windows slow to get where they're put.
         slow: Vec<WindowId>,
+        /// Windows that can't be previewed.
+        blind: Vec<WindowId>,
+        stepping: Option<Stepping>,
         next: Thumb,
     }
 
@@ -679,8 +814,11 @@ mod tests {
             self.log.push(format!("unfade {h}"));
         }
         fn preview(&mut self, h: WindowId) -> Option<Thumb> {
-            self.next += 1;
             self.log.push(format!("preview {h}"));
+            if self.blind.contains(&h) {
+                return None;
+            }
+            self.next += 1;
             Some(self.next)
         }
         fn show(&mut self, t: Thumb, at: Rect, _: Option<Rect>) {
@@ -701,6 +839,21 @@ mod tests {
         fn arrived(&self, h: WindowId, _: Rect) -> bool {
             !self.slow.contains(&h)
         }
+        fn stepping(&self) -> Option<Stepping> {
+            self.stepping
+        }
+    }
+
+    /// An animator that can't preview windows 1 to 9 and steps them instead, `max` at a time.
+    fn stepper(max: usize) -> Animator<Fake> {
+        let mut a = animator();
+        a.backend.blind = (1..10).collect();
+        a.backend.stepping = Some(Stepping { every: 40 * MS, max });
+        a
+    }
+
+    fn places(log: &[String]) -> Vec<&str> {
+        log.iter().filter(|l| l.starts_with("place")).map(String::as_str).collect()
     }
 
     fn animator() -> Animator<Fake> {
@@ -852,5 +1005,113 @@ mod tests {
         assert!(take(&mut a).is_empty(), "nothing moves before the delay is up");
         assert_eq!(a.finish_all(), vec![(2, After::Nothing)]);
         assert_eq!(take(&mut a), ["drop 1", "unfade 2", "idle"]);
+    }
+
+    #[test]
+    fn a_window_without_a_preview_moves_at_once_unless_it_can_step() {
+        let mut a = animator();
+        a.backend.blind.push(1);
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        assert!(!a.glide(1, Glide::moving(Rect::new(0, 0, 9, 9), Rect::new(50, 0, 9, 9), t)));
+        assert_eq!(take(&mut a), ["preview 1", "idle"]);
+        assert!(!a.busy());
+    }
+
+    #[test]
+    fn a_stepped_move_moves_the_real_window_a_few_times_along_the_curve() {
+        let mut a = stepper(4);
+        let t = timing(AnimStyle::Fancy, Kind::Move);
+        let (from, to) = (Rect::new(0, 0, 100, 100), Rect::new(400, 0, 100, 100));
+        assert!(a.glide(1, Glide::moving(from, to, t)));
+        assert_eq!(take(&mut a), ["preview 1"], "nothing faded, nothing moved yet");
+        assert!(a.is_animating(1));
+        assert_eq!(a.target(1), Some(to));
+        let t0 = a.steps[&1].start;
+        // A tick every 8 ms, as the frame clock gives: a move only every 40.
+        let mut ended = Vec::new();
+        let mut ms = 0;
+        while a.busy() {
+            ms += 8;
+            ended.extend(a.tick(t0 + ms * MS));
+        }
+        assert_eq!(ended, vec![(1, After::Nothing)]);
+        let log = take(&mut a);
+        let moves = places(&log);
+        // 340 ms at 40 ms a step, then the landing (a step that lands where the last one did is
+        // skipped).
+        assert!((6..=9).contains(&moves.len()), "{moves:?}");
+        assert_eq!(moves.last(), Some(&"place 1 400 0"));
+        let x: i32 = moves[3].split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(x > 300, "eased out, the same curve as a preview: {x} at 160 ms");
+        assert!(!log.iter().any(|l| l.starts_with("fade") || l.starts_with("unfade") || l.starts_with("show")));
+        assert_eq!(log.last().map(String::as_str), Some("idle"));
+    }
+
+    #[test]
+    fn retargeting_a_stepped_window_carries_on_from_where_it_is() {
+        let mut a = stepper(4);
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        a.glide(2, Glide::moving(Rect::new(0, 0, 9, 9), Rect::new(1000, 0, 9, 9), t));
+        let t0 = a.steps[&2].start;
+        a.tick(t0 + 48 * MS);
+        let here = a.current(2).unwrap();
+        assert!(here.x > 0 && here.x < 1000, "{here:?}");
+        take(&mut a);
+        assert!(a.glide(2, Glide::moving(Rect::new(0, 0, 9, 9), Rect::new(0, 500, 9, 9), t)));
+        assert!(take(&mut a).is_empty());
+        assert_eq!(a.steps[&2].from, here);
+        assert_eq!(a.finish_all(), vec![(2, After::Nothing)]);
+        assert_eq!(take(&mut a), ["place 2 0 500", "idle"]);
+    }
+
+    #[test]
+    fn too_many_stepped_windows_all_move_at_once_for_the_rest_of_the_batch() {
+        let mut a = stepper(2);
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        let to = |i: i32| Rect::new(100 * i, 0, 9, 9);
+        assert!(a.glide(1, Glide::moving(Rect::new(0, 0, 9, 9), to(1), t)));
+        assert!(a.glide(2, Glide::moving(Rect::new(0, 0, 9, 9), to(2), t)));
+        // The third is one too many: the first two land now, and it's the caller's to move.
+        assert!(!a.glide(3, Glide::moving(Rect::new(0, 0, 9, 9), to(3), t)));
+        let mut landed = places(&take(&mut a)).into_iter().map(String::from).collect::<Vec<_>>();
+        landed.sort();
+        assert_eq!(landed, ["place 1 100 0", "place 2 200 0"]);
+        // So does every other move in this batch, even with room again.
+        assert!(!a.glide(4, Glide::moving(Rect::new(0, 0, 9, 9), to(4), t)));
+        assert!(a.glide(1, Glide::moving(to(1), to(5), t)), "one already stepping stays the animator's");
+        assert_eq!(places(&take(&mut a)), ["place 1 500 0"], "and jumps");
+        let mut done = a.tick(Instant::now());
+        done.sort_by_key(|d| d.0);
+        assert_eq!(done, vec![(1, After::Nothing), (2, After::Nothing)]);
+        assert!(places(&take(&mut a)).is_empty(), "already there");
+        assert!(!a.busy());
+        // The next batch steps again.
+        assert!(a.glide(3, Glide::moving(to(3), to(1), t)));
+    }
+
+    #[test]
+    fn slides_never_step() {
+        let mut a = stepper(4);
+        let t = timing(AnimStyle::Fast, Kind::Slide);
+        let r = Rect::new(0, 0, 50, 50);
+        assert!(!a.glide(1, Glide::sliding(r, r.offset(0, -1080), t, Some(r)).hiding()));
+        assert!(!a.glide(2, Glide::sliding(r.offset(0, 1080), r, t, Some(r))));
+        // A stepping window that then slides away lands first; the caller hides it.
+        assert!(a.glide(3, Glide::moving(r, r.offset(300, 0), timing(AnimStyle::Fast, Kind::Move))));
+        take(&mut a);
+        assert!(!a.glide(3, Glide::sliding(r, r.offset(0, -1080), t, Some(r)).hiding()));
+        assert_eq!(places(&take(&mut a)), ["place 3 300 0"]);
+        assert!(!a.busy());
+    }
+
+    #[test]
+    fn cancelling_a_stepped_move_puts_the_window_where_it_was_going() {
+        let mut a = stepper(4);
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        a.glide(6, Glide::moving(Rect::new(0, 0, 9, 9), Rect::new(70, 0, 9, 9), t));
+        take(&mut a);
+        assert_eq!(a.cancel(6, true), Some(After::Nothing));
+        assert_eq!(take(&mut a), ["place 6 70 0", "idle"]);
+        assert!(!a.busy());
     }
 }

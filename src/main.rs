@@ -45,7 +45,8 @@ USAGE: lattice [--list | --bar-preview | --settings | --tour | --animation-previ
                   see it over a sample desktop in a window, without lattice running
   --animation-preview SCENE [fast]  play an animation (move, swap, workspace, fullscreen,
                   minimize) over demo windows in the middle of the screen, then exit. Uses the
-                  fancy style unless `fast` is given; touches no other window
+                  fancy style unless `fast` is given; touches no other window. On macOS,
+                  --no-snapshots plays it as without the Screen Recording permission
   --launcher-preview  show the launcher's setup picker over sample data (debug
                   builds: add --snap out.png --scene setups)
   --update-preview  show the update notice with a made-up release (changes nothing)
