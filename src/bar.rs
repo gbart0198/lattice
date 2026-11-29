@@ -478,6 +478,10 @@ const PILL_PAD: f32 = 12.0;
 
 static PILL: OnceLock<rune::OverlayHandle<State>> = OnceLock::new();
 
+/// The pill overlay's window title. On Windows the animation overlay finds the pill by it, to
+/// stay below it.
+pub const PILL_TITLE: &str = "lattice workspaces";
+
 /// Whether a change of focused workspace from `seen` to `now` shows the pill. Not the first
 /// workspace lattice reports at startup, and not one going away (no workspace focused).
 fn pill_flashes(seen: Option<usize>, now: Option<usize>) -> bool {
@@ -586,7 +590,7 @@ fn pill_spec(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
         // Rune may end the process right after quitting: put every window lattice hid back first.
         .on_quit(|_, _| shared::restore_hidden());
     let overlay = app.overlay(
-        OverlaySpec::new("lattice workspaces", (w, h), pill_view)
+        OverlaySpec::new(PILL_TITLE, (w, h), pill_view)
             .options(OverlayOptions {
                 display: DisplayTarget::Primary,
                 placement: Some(OverlayPlacement::Rect { x, y, width: w, height: h }),
