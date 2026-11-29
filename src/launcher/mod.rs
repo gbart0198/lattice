@@ -13,12 +13,13 @@
 //! global hotkey of its own.
 //!
 //! - `rank`: fuzzy matching and launch history (pure Rust);
-//! - `system`: the Windows parts (app catalog, icons, launching, file actions, focus);
-//! - `files`: file search on its own thread, through `everything` (voidtools Everything's IPC)
-//!   or, when that isn't running, lattice's own `index`;
-//! - `windows`: window search ranking (pure Rust; the host lists and switches windows);
-//! - `commands`: command mode's catalog and ranking (pure Rust), and `control`, its Windows
-//!   side (power, audio output, Wi-Fi);
+//! - `platform`: the OS parts, one back end per OS: `system` (app catalog, icons, launching,
+//!   file actions, focus), `control` (command mode's power, audio output and Wi-Fi), the
+//!   `os_search` client;
+//! - `files`: file search on its own thread, through `os_search` (voidtools Everything's IPC
+//!   on Windows, Spotlight on macOS) or, when that isn't running, lattice's own `index`;
+//! - `window_search`: window search ranking (pure Rust; the host lists and switches windows);
+//! - `commands`: command mode's catalog and ranking (pure Rust);
 //! - `ui`: the Rune state and view.
 //!
 //! Typing the setups keyword ("workspaces") on its own opens a picker of the host's saved
@@ -26,20 +27,24 @@
 
 mod bench;
 mod commands;
-mod control;
-mod everything;
+mod os_search;
 mod files;
 mod index;
+mod platform;
+/// Icons as Finder draws them, which lattice's bar uses too.
+#[cfg(target_os = "macos")]
+pub(crate) use platform::system::file_icon;
 mod rank;
-mod system;
-pub(crate) use system::{App as CatalogApp, com_init, scan as scan_apps, style_window, target_exe};
+pub(crate) use platform::App as CatalogApp;
+use platform::{control, system};
+pub(crate) use system::{com_init, scan as scan_apps, style_window, target_exe};
 mod ui;
-mod windows;
+mod window_search;
 
 pub use bench::run as bench;
 pub use commands::{CommandOptions, HostCommand};
 pub use files::{FileAction, FileActions, FileOptions};
-pub use windows::{WindowEntry, WindowIcon};
+pub use window_search::{WindowEntry, WindowIcon};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -205,7 +210,8 @@ struct Launcher {
 }
 
 static LAUNCHER: OnceLock<Launcher> = OnceLock::new();
-/// The launcher's native window, once Rune has made it (0 before).
+/// The launcher's native window, once Rune has made it (0 before): an HWND on Windows, a window
+/// number on macOS.
 static HWND: AtomicIsize = AtomicIsize::new(0);
 /// The window that had the focus before the launcher opened, for commands that act on it.
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
@@ -246,11 +252,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         .on_focus(ui::on_focus)
         .on_frame_drawn(|_| reveal())
         .on_window(|w| {
-            use rune::raw_window_handle::RawWindowHandle;
-            let hwnd = w.with_raw_handle(|h| match h.as_raw() {
-                RawWindowHandle::Win32(h) => h.hwnd.get(),
-                _ => 0,
-            });
+            let hwnd = w.with_raw_handle(|h| system::window_id(h.as_raw()));
             if let Ok(hwnd) = hwnd
                 && hwnd != 0
             {
@@ -286,7 +288,11 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         // would start a GPU device (tens of MB) for a search box. DWM rounds the corners.
         ..Default::default()
     }
-    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true));
+    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true))
+    // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
+    // it) to the front, so Escape hands the keys straight back.
+    // Pop-up menu level: above the focus border (floating) and the bar (status).
+    .macos(|m| m.nonactivating_panel(true).level(101));
     WindowSpec::from_app("launcher", app).configured_options(options).into()
 }
 

@@ -26,7 +26,8 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 serde_json = "1"
 sha2 = "0.11"
 
-[dependencies.windows]
+# Win32: used only under src/**/platform/windows/ (scripts/check-platforms.sh holds that line).
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",
@@ -62,6 +63,14 @@ features = [
     "Devices_Radios",
     "Foundation",
 ]
+
+# macOS: used only under src/**/platform/macos/. CoreFoundation, CoreGraphics and the
+# Accessibility API are declared by hand (platform/macos/ffi.rs); objc2 is for AppKit.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSDictionary", "NSValue", "NSGeometry", "NSURL", "NSBundle", "NSObject", "NSNotification"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSScreen", "NSWorkspace", "NSRunningApplication", "NSImage", "NSWindow", "NSResponder", "NSView", "NSColor", "NSGraphics", "NSApplication"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "d37ff4664f4116fa7161daf5202e0c0ecb8c0d1e" }

@@ -44,6 +44,10 @@ check_for_updates = true
 
 [bar]
 enabled = true
+# "bar": a bar across the top of the primary monitor, always shown.
+# "pill": no bar; your workspaces fade in as a pill at the top of the screen when you switch
+# workspace, then fade out. The built-in default is "pill" on macOS and "bar" on Windows.
+# style = "bar"
 # Height in logical pixels (scaled by the display's DPI).
 height = 30
 font_size = 13
@@ -97,8 +101,9 @@ width = 680
 max_results = 8
 
 # File search: type the prefix and a space ("f report") to search files and folders instead
-# of apps; Backspace on an empty field goes back. It uses voidtools Everything when it's
-# running (https://www.voidtools.com: instant, whole-disk), else lattice's own index.
+# of apps; Backspace on an empty field goes back. It uses the OS's file search when it's
+# running (voidtools Everything on Windows, https://www.voidtools.com, instant and whole-disk;
+# Spotlight on macOS), else lattice's own index.
 file_prefix = "f"
 # Window search (the `window-search` command, super+j): every open window on every workspace
 # and monitor, most recently used first; Enter switches to it. Or type this prefix and a space.
@@ -121,7 +126,7 @@ file_enter = "open"
 file_ctrl_enter = "reveal"
 folder_enter = "open"
 folder_ctrl_enter = "copy-path"
-# lattice's own index (only used without Everything): the folders it walks in the background,
+# lattice's own index (only used without Everything or Spotlight): the folders it walks in the background,
 # empty meaning your user folder, and folder names it never walks into.
 index_roots = []
 index_exclude = ["node_modules", ".git", ".svn", ".hg", "target", "__pycache__", ".venv", "venv",
@@ -174,7 +179,7 @@ float = true
 # run = "echo %LATTICE_PREVIOUS_WORKSPACE% to %LATTICE_WORKSPACE% >> %TEMP%\\lattice-ws.log"
 
 # Keybinds: "<modifiers>+<key>" = "<command>"
-# Modifiers: super (Windows key), shift, ctrl, alt.
+# Modifiers: super (Windows key), shift, ctrl, alt. On macOS super is Command and alt is Option.
 # Keys: a-z 0-9 f1-f24 return space tab escape backspace delete left right up down
 #       home end pageup pagedown insert comma period minus equal semicolon slash
 #       backslash quote grave bracketleft bracketright

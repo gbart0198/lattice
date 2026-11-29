@@ -15,9 +15,16 @@
 //! exists only while something moves, and so does the frame clock: a small thread that waits
 //! for each DWM composition (`DwmFlush`) and wakes the WM thread to move the previews. Idle or
 //! off, nothing here exists.
-
-mod dwm;
-pub mod preview;
+//!
+//! This file is the timing, curves and bookkeeping, the same on every OS; the previews and the
+//! frame clock are the OS back end's (`platform::anim`, the Windows one described above). A back
+//! end that can't preview a window makes it move instantly. A back end can also run each glide
+//! on its compositor from one description of it (`Backend::glide`; macOS hands Core Animation a
+//! keyframe animation): the animator still ticks, for its bookkeeping, but moves no previews.
+//!
+//! Glides started together start together: their clocks start when the batch they were made in
+//! ends (`hold`, `release`), after every preview has been made, so slow previews (macOS
+//! snapshots take milliseconds each) never eat into the start of a glide.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +33,9 @@ use std::time::{Duration, Instant};
 
 use crate::config::AnimStyle;
 use crate::layout::Rect;
-use crate::win::{Faded, Hwnd};
+use crate::platform::{self, WindowId, win::Faded};
+
+pub mod demo;
 
 /// What a window is doing, which picks its timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +142,23 @@ pub fn timing(style: AnimStyle, kind: Kind) -> Timing {
     }
 }
 
+/// Each tile's place in a workspace's cascade (`Timing::stagger`), for a workspace sliding in
+/// upwards (`down` > 0, from below) or downwards. Tiles are (monitor, rect); each monitor has
+/// a cascade of its own. The tiles at its leading edge go first and the ones behind them follow,
+/// so they open gaps rather than slide over the ones ahead. Tiles side by side go together.
+pub fn cascade(tiles: &[(usize, Rect)], down: i32) -> Vec<usize> {
+    let lead = |r: &Rect| if down > 0 { r.y } else { -r.bottom() };
+    tiles
+        .iter()
+        .map(|(mon, r)| {
+            let mut ahead: Vec<i32> = tiles.iter().filter(|t| t.0 == *mon).map(|t| lead(&t.1)).filter(|&e| e < lead(r)).collect();
+            ahead.sort_unstable();
+            ahead.dedup();
+            ahead.len()
+        })
+        .collect()
+}
+
 /// How long a window coming back from a hidden workspace gets to draw before its preview starts
 /// sliding in: apps take two or three frames to paint after being shown, and until then their
 /// preview is blank.
@@ -141,23 +167,48 @@ pub const WARMUP: Duration = Duration::from_millis(50);
 /// A live preview's handle (a DWM thumbnail).
 pub type Thumb = isize;
 
-/// What the animator needs from Windows (the real one is `dwm::Dwm`; tests record calls).
+/// One glide, whole: from `from` at `start` to `to` `dur` later, eased by `curve`. What a back
+/// end that runs glides itself is given (`Backend::glide`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Path {
+    pub from: Rect,
+    pub to: Rect,
+    pub start: Instant,
+    pub dur: Duration,
+    pub curve: Bezier,
+}
+
+/// What the animator needs from the OS (the real one is `platform::anim::Native`; tests record
+/// calls).
 pub trait Backend {
     /// Makes `h` invisible while it keeps drawing. None if it can't be.
-    fn fade(&mut self, h: Hwnd) -> Option<Faded>;
-    fn unfade(&mut self, h: Hwnd, f: Faded);
+    fn fade(&mut self, h: WindowId) -> Option<Faded>;
+    fn unfade(&mut self, h: WindowId, f: Faded);
     /// Starts a live preview of `h` (making the overlay if needed). None if it can't.
-    fn preview(&mut self, h: Hwnd) -> Option<Thumb>;
+    fn preview(&mut self, h: WindowId) -> Option<Thumb>;
     /// Draws preview `t` at screen rect `at`, cut off outside `clip`.
     fn show(&mut self, t: Thumb, at: Rect, clip: Option<Rect>);
     fn drop_preview(&mut self, t: Thumb);
     /// No previews are left: the overlay can go.
     fn idle(&mut self);
-    fn is_visible(&self, h: Hwnd) -> bool;
+    fn is_visible(&self, h: WindowId) -> bool;
     /// Moves the real window to `r` (its visible frame).
-    fn place(&mut self, h: Hwnd, r: Rect);
+    fn place(&mut self, h: WindowId, r: Rect);
     /// Whether the real window is at `r` yet (moves reach apps asynchronously).
-    fn arrived(&self, h: Hwnd, r: Rect) -> bool;
+    fn arrived(&self, h: WindowId, r: Rect) -> bool;
+    /// Whether the back end runs glides itself (`glide`). Then `show` only puts a preview up
+    /// where its glide starts, and is never called once a frame.
+    fn drives_glides(&self) -> bool {
+        false
+    }
+    /// Runs preview `t`'s glide along `path` on the compositor, replacing any it had, cut off
+    /// outside `clip`; the preview stays at `path.to` once it ends. Only called when
+    /// `drives_glides`.
+    fn glide(&mut self, _t: Thumb, _path: Path, _clip: Option<Rect>) {}
+    /// How long a window just shown waits before its preview slides in (see `WARMUP`).
+    fn warmup(&self) -> Duration {
+        WARMUP
+    }
 }
 
 /// One animation: a window's preview going from `from` to `to`.
@@ -207,6 +258,7 @@ pub fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
 
 /// For a preview of a `src`-sized source drawn at `dest`: the part of `dest` inside `clip`, and
 /// the matching part of the source. None when nothing of it is inside.
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end uses it
 pub fn clip_preview(dest: Rect, clip: Option<Rect>, src: (i32, i32)) -> Option<(Rect, Rect)> {
     let full = Rect::new(0, 0, src.0, src.1);
     let Some(c) = clip else { return Some((dest, full)) };
@@ -224,6 +276,8 @@ struct Anim {
     from: Rect,
     to: Rect,
     start: Instant,
+    /// How long after its batch ends the glide starts (`start` is set then).
+    delay: Duration,
     dur: Duration,
     curve: Bezier,
     /// Where the preview was last drawn, for retargeting.
@@ -250,6 +304,10 @@ enum Stage {
 }
 
 impl Anim {
+    fn path(&self) -> Path {
+        Path { from: self.from, to: self.to, start: self.start, dur: self.dur, curve: self.curve }
+    }
+
     /// How far through the glide it is at `now`, 0 to 1.
     fn progress(&self, now: Instant) -> f32 {
         let Some(elapsed) = now.checked_duration_since(self.start) else { return 0.0 };
@@ -279,26 +337,68 @@ const SETTLE_MAX: Duration = Duration::from_millis(250);
 /// is still, not as a hitch after it stops.
 const MOVE_AT: f32 = 0.6;
 
-pub struct Animator<B: Backend = dwm::Dwm> {
-    anims: HashMap<Hwnd, Anim>,
+pub struct Animator<B: Backend = platform::anim::Native> {
+    anims: HashMap<WindowId, Anim>,
     /// Windows that slid away and are being hidden: made opaque once they're gone.
-    unfading: Vec<(Hwnd, Faded, Instant)>,
+    unfading: Vec<(WindowId, Faded, Instant)>,
     /// The running frame clock's keep-going flag; None when no clock thread exists.
     clock: Option<Arc<AtomicBool>>,
     backend: B,
     /// Wakes whoever calls `tick` (the WM thread); the preview ticks on its own.
     wake: fn(),
+    /// While a batch is held (`hold`): the windows whose glide starts when it's released.
+    held: Option<Vec<WindowId>>,
 }
 
 impl Animator {
     pub fn new() -> Self {
-        Self::with(dwm::Dwm::default(), crate::shared::wake_wm)
+        Self::with(platform::anim::Native::default(), crate::shared::wake_wm)
     }
 }
 
 impl<B: Backend> Animator<B> {
     pub fn with(backend: B, wake: fn()) -> Self {
-        Self { anims: HashMap::new(), unfading: Vec::new(), clock: None, backend, wake }
+        Self { anims: HashMap::new(), unfading: Vec::new(), clock: None, backend, wake, held: None }
+    }
+
+    /// From now until `release`, glides wait to start: then they all start at once.
+    pub fn hold(&mut self) {
+        self.held.get_or_insert_with(Vec::new);
+    }
+
+    /// Starts every glide made since `hold`, together (each after its own delay).
+    pub fn release(&mut self) {
+        let Some(held) = self.held.take() else { return };
+        let now = Instant::now();
+        for h in held {
+            self.start(h, now);
+        }
+    }
+
+    /// Starts `h`'s glide's clock (after its delay), or leaves it to `release` while held.
+    fn launch(&mut self, h: WindowId) {
+        match &mut self.held {
+            Some(held) if !held.contains(&h) => held.push(h),
+            Some(_) => {}
+            None => self.start(h, Instant::now()),
+        }
+    }
+
+    fn start(&mut self, h: WindowId, now: Instant) {
+        let Some(a) = self.anims.get_mut(&h) else { return };
+        if a.stage != Stage::Gliding {
+            return;
+        }
+        a.start = now + a.delay;
+        if self.backend.drives_glides() {
+            self.backend.glide(a.thumb, a.path(), a.clip);
+        }
+    }
+
+    /// How long a window coming back with its workspace waits before its preview slides in:
+    /// `WARMUP` for live previews, nothing for snapshots.
+    pub fn warmup(&self) -> Duration {
+        self.backend.warmup()
     }
 
     /// Anything still to do: previews moving or landing, windows waiting to be made opaque.
@@ -306,24 +406,24 @@ impl<B: Backend> Animator<B> {
         !self.anims.is_empty() || !self.unfading.is_empty()
     }
 
-    pub fn is_animating(&self, h: Hwnd) -> bool {
+    pub fn is_animating(&self, h: WindowId) -> bool {
         self.anims.contains_key(&h)
     }
 
     /// Where an animating window is headed.
-    pub fn target(&self, h: Hwnd) -> Option<Rect> {
+    pub fn target(&self, h: WindowId) -> Option<Rect> {
         self.anims.get(&h).map(|a| a.to)
     }
 
     /// Where an animating window appears to be right now (its preview).
-    pub fn current(&self, h: Hwnd) -> Option<Rect> {
+    pub fn current(&self, h: WindowId) -> Option<Rect> {
         self.anims.get(&h).map(|a| a.shown)
     }
 
     /// Starts animating `h` (see `Glide`). A window already animating turns around from where
     /// it appears to be. False when `h` can't be animated: the caller moves it itself, at once.
-    pub fn glide(&mut self, h: Hwnd, g: Glide) -> bool {
-        let start = Instant::now() + g.delay;
+    pub fn glide(&mut self, h: WindowId, g: Glide) -> bool {
+        let drives = self.backend.drives_glides();
         if let Some(a) = self.anims.get_mut(&h) {
             if a.stage == Stage::Landing {
                 // Already made opaque: start over from here.
@@ -332,9 +432,13 @@ impl<B: Backend> Animator<B> {
                 return self.glide(h, Glide { from: a.to, ..g });
             }
             // Settling, it's been moved to its old target: a moving glide moves it again.
-            a.from = a.shown;
+            // Where it is: the compositor's glide doesn't wait for a tick to have moved on.
+            let now = Instant::now();
+            a.from = if drives { a.at(now).0 } else { a.shown };
+            a.shown = a.from;
             a.to = g.to;
-            a.start = start;
+            a.start = now + g.delay;
+            a.delay = g.delay;
             a.dur = g.timing.dur;
             a.curve = g.timing.curve;
             a.after = g.after;
@@ -343,6 +447,7 @@ impl<B: Backend> Animator<B> {
             a.moves = g.moves || a.moves;
             a.placed = a.placed && !a.moves;
             a.stage = Stage::Gliding;
+            self.launch(h);
             return true;
         }
         // It may still be waiting to be made opaque after sliding away: it's coming back.
@@ -363,7 +468,9 @@ impl<B: Backend> Animator<B> {
         let a = Anim {
             from: g.from,
             to: g.to,
-            start,
+            // Its clock starts now that its preview is made, or when its batch is released.
+            start: Instant::now() + g.delay,
+            delay: g.delay,
             dur: g.timing.dur,
             curve: g.timing.curve,
             shown: g.from,
@@ -376,24 +483,30 @@ impl<B: Backend> Animator<B> {
             stage: Stage::Gliding,
         };
         self.anims.insert(h, a);
+        self.launch(h);
         self.ensure_clock();
         true
     }
 
     /// Puts `h`'s preview on top of the others (the window you moved crosses over the one it
     /// swaps with). Previews stack in the order they were made, so it gets a new one.
-    pub fn raise(&mut self, h: Hwnd) {
+    pub fn raise(&mut self, h: WindowId) {
         let Some(a) = self.anims.get(&h) else { return };
-        let (old, shown, clip) = (a.thumb, a.shown, a.clip);
+        let (old, shown, clip, path, gliding) = (a.thumb, a.shown, a.clip, a.path(), a.stage == Stage::Gliding);
         let Some(t) = self.backend.preview(h) else { return };
         self.backend.show(t, shown, clip);
+        // The new preview carries on with the glide (unless it's held: `release` starts it).
+        let held = self.held.as_ref().is_some_and(|held| held.contains(&h));
+        if self.backend.drives_glides() && gliding && !held {
+            self.backend.glide(t, path, clip);
+        }
         self.backend.drop_preview(old);
         self.anims.get_mut(&h).unwrap().thumb = t;
     }
 
     /// Stops animating `h`; returns what it was going to do at the end. With `hiding`, the
     /// caller is hiding it: it's made opaque again once it's gone, so it never flashes.
-    pub fn cancel(&mut self, h: Hwnd, hiding: bool) -> Option<After> {
+    pub fn cancel(&mut self, h: WindowId, hiding: bool) -> Option<After> {
         let a = self.anims.remove(&h)?;
         self.backend.drop_preview(a.thumb);
         if a.moves {
@@ -412,13 +525,13 @@ impl<B: Backend> Animator<B> {
     }
 
     /// Whether `h` is sliding away to be hidden.
-    pub fn is_hiding(&self, h: Hwnd) -> bool {
+    pub fn is_hiding(&self, h: WindowId) -> bool {
         self.anims.get(&h).is_some_and(|a| a.after == After::Hide)
     }
 
     /// Drops a pending end-of-slide hide (the window's workspace came back before it finished
     /// sliding away). True if there was one: the window is still on screen.
-    pub fn take_hide(&mut self, h: Hwnd) -> bool {
+    pub fn take_hide(&mut self, h: WindowId) -> bool {
         match self.anims.get_mut(&h) {
             Some(a) if a.after == After::Hide => {
                 a.after = After::Nothing;
@@ -429,7 +542,7 @@ impl<B: Backend> Animator<B> {
     }
 
     /// A window that slid away won't be hidden after all: make it opaque now.
-    pub fn unfade_now(&mut self, h: Hwnd) {
+    pub fn unfade_now(&mut self, h: WindowId) {
         if let Some(i) = self.unfading.iter().position(|u| u.0 == h) {
             let (h, f, _) = self.unfading.remove(i);
             self.backend.unfade(h, f);
@@ -439,7 +552,8 @@ impl<B: Backend> Animator<B> {
 
     /// Moves every preview one frame on; returns the windows whose animation ended, with what's
     /// left to do (for `After::Hide`: hide it; it's made opaque once it's gone).
-    pub fn tick(&mut self, now: Instant) -> Vec<(Hwnd, After)> {
+    pub fn tick(&mut self, now: Instant) -> Vec<(WindowId, After)> {
+        let drives = self.backend.drives_glides();
         let mut done = Vec::new();
         let mut gone = Vec::new();
         for (h, a) in self.anims.iter_mut() {
@@ -462,7 +576,10 @@ impl<B: Backend> Animator<B> {
             }
             let (r, finished) = a.at(now);
             if r != a.shown || finished {
-                self.backend.show(a.thumb, r, a.clip);
+                // A back end that runs the glide itself has it there already.
+                if !drives {
+                    self.backend.show(a.thumb, r, a.clip);
+                }
                 a.shown = r;
             }
             if a.moves && a.after == After::Nothing && (finished || a.progress(now) >= MOVE_AT) {
@@ -516,7 +633,7 @@ impl<B: Backend> Animator<B> {
 
     /// Ends every animation now, each window where it was going (shutdown, animations turned
     /// off). Windows that slid away are returned for hiding; call `flush` after hiding them.
-    pub fn finish_all(&mut self) -> Vec<(Hwnd, After)> {
+    pub fn finish_all(&mut self) -> Vec<(WindowId, After)> {
         let mut done = Vec::new();
         for (h, a) in std::mem::take(&mut self.anims) {
             self.backend.drop_preview(a.thumb);
@@ -563,8 +680,8 @@ impl<B: Backend> Animator<B> {
         let wake = self.wake;
         let spawned = std::thread::Builder::new().name("lattice-frames".into()).stack_size(64 * 1024).spawn(move || {
             while flag.load(Ordering::Relaxed) {
-                // Blocks until DWM composes the next frame; sleep if it can't (no compositor).
-                if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+                // Blocks until the compositor composes the next frame; sleep if it can't.
+                if !platform::anim::wait_frame() {
                     std::thread::sleep(Duration::from_millis(8));
                 }
                 wake();
@@ -658,22 +775,24 @@ mod tests {
     struct Fake {
         log: Vec<String>,
         /// Windows that refuse to be made transparent.
-        stubborn: Vec<Hwnd>,
-        hidden: Vec<Hwnd>,
+        stubborn: Vec<WindowId>,
+        hidden: Vec<WindowId>,
         /// Windows slow to get where they're put.
-        slow: Vec<Hwnd>,
+        slow: Vec<WindowId>,
         next: Thumb,
+        /// Runs glides itself (`Backend::glide`), as macOS does.
+        drives: bool,
     }
 
     impl Backend for Fake {
-        fn fade(&mut self, h: Hwnd) -> Option<Faded> {
+        fn fade(&mut self, h: WindowId) -> Option<Faded> {
             self.log.push(format!("fade {h}"));
-            (!self.stubborn.contains(&h)).then_some(Faded { ex: 0, attrs: None })
+            (!self.stubborn.contains(&h)).then_some(Faded::default())
         }
-        fn unfade(&mut self, h: Hwnd, _: Faded) {
+        fn unfade(&mut self, h: WindowId, _: Faded) {
             self.log.push(format!("unfade {h}"));
         }
-        fn preview(&mut self, h: Hwnd) -> Option<Thumb> {
+        fn preview(&mut self, h: WindowId) -> Option<Thumb> {
             self.next += 1;
             self.log.push(format!("preview {h}"));
             Some(self.next)
@@ -687,14 +806,20 @@ mod tests {
         fn idle(&mut self) {
             self.log.push("idle".into());
         }
-        fn is_visible(&self, h: Hwnd) -> bool {
+        fn is_visible(&self, h: WindowId) -> bool {
             !self.hidden.contains(&h)
         }
-        fn place(&mut self, h: Hwnd, r: Rect) {
+        fn place(&mut self, h: WindowId, r: Rect) {
             self.log.push(format!("place {h} {} {}", r.x, r.y));
         }
-        fn arrived(&self, h: Hwnd, _: Rect) -> bool {
+        fn arrived(&self, h: WindowId, _: Rect) -> bool {
             !self.slow.contains(&h)
+        }
+        fn drives_glides(&self) -> bool {
+            self.drives
+        }
+        fn glide(&mut self, t: Thumb, p: Path, _: Option<Rect>) {
+            self.log.push(format!("glide {t} {} {} to {} {}", p.from.x, p.from.y, p.to.x, p.to.y));
         }
     }
 
@@ -833,6 +958,68 @@ mod tests {
         a.unfade_now(9);
         assert_eq!(take(&mut a), ["unfade 9", "idle"]);
         assert_eq!(a.cancel(9, false), None);
+    }
+
+    #[test]
+    fn glides_made_while_held_start_together_once_released() {
+        let mut a = animator();
+        let t = timing(AnimStyle::Fancy, Kind::Slide);
+        let r = Rect::new(0, 0, 50, 50);
+        a.hold();
+        a.glide(1, Glide::sliding(r, r.offset(0, -1080), t, None).hiding());
+        a.glide(2, Glide::sliding(r.offset(0, 1080), r, t, None).delay(35 * MS));
+        std::thread::sleep(2 * MS);
+        let released = Instant::now();
+        a.release();
+        let (s1, s2) = (a.anims[&1].start, a.anims[&2].start);
+        assert!(s1 >= released, "the batch's time doesn't count");
+        assert_eq!(s2 - s1, 35 * MS, "each after its own delay");
+        // Not held: a glide starts as soon as it's made.
+        let before = Instant::now();
+        a.glide(3, Glide::moving(r, r.offset(10, 0), t));
+        assert!(a.anims[&3].start >= before && a.anims[&3].start <= Instant::now());
+    }
+
+    #[test]
+    fn a_back_end_that_drives_glides_gets_each_glide_once_and_no_frames() {
+        let mut a = animator();
+        a.backend.drives = true;
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        let (from, to) = (Rect::new(0, 0, 100, 100), Rect::new(400, 0, 100, 100));
+        a.hold();
+        assert!(a.glide(1, Glide::moving(from, to, t)));
+        assert_eq!(take(&mut a), ["preview 1", "fade 1", "show 1 0 0"], "put up where it starts; held");
+        a.release();
+        assert_eq!(take(&mut a), ["glide 1 0 0 to 400 0"]);
+        let t0 = a.anims[&1].start;
+        a.tick(t0 + t.dur / 2);
+        assert!(take(&mut a).is_empty(), "no frame-by-frame shows");
+        assert!(a.current(1).unwrap().x > 200, "its bookkeeping still follows the glide");
+        // Retargeted mid-glide: a new glide from where it is now (the real now: the compositor
+        // doesn't wait for a tick).
+        a.glide(1, Glide::moving(from, from, t));
+        let here = a.current(1).unwrap();
+        assert_eq!(take(&mut a), [format!("glide 1 {} {} to 0 0", here.x, here.y)]);
+        // A raised preview carries on with the glide.
+        a.raise(1);
+        let log = take(&mut a);
+        assert_eq!(log[0], "preview 1");
+        assert!(log[2].starts_with("glide 2 ") && log[3] == "drop 1", "{log:?}");
+        // It still lands, moves the window and makes it opaque, without a show.
+        let t1 = a.anims[&1].start;
+        a.tick(t1 + t.dur);
+        assert_eq!(take(&mut a), ["place 1 0 0", "unfade 1"]);
+    }
+
+    #[test]
+    fn a_workspace_cascades_from_its_leading_edge() {
+        // Dwindle on one monitor: a master on the left, two stacked on the right; one more
+        // window on a second monitor.
+        let tiles = [(0, Rect::new(0, 0, 50, 100)), (0, Rect::new(50, 0, 50, 50)), (0, Rect::new(50, 50, 50, 50)), (1, Rect::new(100, 60, 50, 40))];
+        // Coming up from below: the top edge leads, tiles side by side together.
+        assert_eq!(cascade(&tiles, 1), [0, 0, 1, 0]);
+        // Coming down from above: the bottom edge leads.
+        assert_eq!(cascade(&tiles, -1), [0, 1, 0, 0]);
     }
 
     #[test]

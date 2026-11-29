@@ -1,4 +1,4 @@
-//! A client for voidtools Everything's IPC (the protocol behind its SDK DLL, spoken directly so
+//! A client for voidtools Everything's IPC on Windows (the protocol behind its SDK DLL, spoken directly so
 //! there's no DLL to ship): a query goes to Everything's hidden window as `WM_COPYDATA`, and the
 //! results come back the same way to a message-only window of ours.
 //!
@@ -19,41 +19,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::launcher::os_search::{Error, Item};
+
+/// What the launcher calls this back end, in its status line and log.
+pub const NAME: &str = "Everything";
+
 /// Everything 1.4's IPC window class, then 1.5 alpha's (it carries the instance name).
 const WINDOW_CLASSES: [PCWSTR; 2] =
     [w!("EVERYTHING_TASKBAR_NOTIFICATION"), w!("EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)")];
 const COPYDATA_QUERY2W: usize = 18;
+/// `EVERYTHING_SORT_DATE_MODIFIED_DESCENDING`.
+const SORT_DATE_MODIFIED_DESC: u32 = 14;
 const REQUEST_FILE_NAME: u32 = 0x1;
 const REQUEST_PATH: u32 = 0x2;
 const ITEM_FOLDER: u32 = 0x1;
 const ITEM_DRIVE: u32 = 0x2;
-/// Everything's `EVERYTHING_SORT_DATE_MODIFIED_DESCENDING`.
-pub const SORT_DATE_MODIFIED_DESC: u32 = 14;
 /// How long a query may take before we give up on its reply.
 const TIMEOUT: Duration = Duration::from_millis(1500);
 /// Our replies' `dwData` is this plus a sequence number, so a late reply to an abandoned query
 /// is told apart from the one we're waiting for.
 const REPLY_BASE: u32 = 0x4C54_0000;
-
-/// One result: a file, folder or drive.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Item {
-    pub path: String,
-    /// Byte offset of the file name in `path`.
-    pub name_at: usize,
-    pub dir: bool,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Error {
-    /// Everything isn't running (or its IPC window isn't up yet).
-    NotRunning,
-    /// It turned the query down. Everything Lite does this to every query (it has no IPC), and
-    /// the full version does while its database is loading.
-    Refused,
-    /// It took the query but no reply came: hung, or the reply was blocked.
-    NoReply,
-}
 
 thread_local! {
     /// The latest reply our window received: its id and bytes.
@@ -111,8 +96,8 @@ impl Client {
         }
     }
 
-    /// Runs `search` (Everything's own syntax) and returns up to `max` results, sorted by `sort`.
-    pub fn query(&mut self, search: &str, max: u32, sort: u32) -> Result<Vec<Item>, Error> {
+    /// Runs `search` (Everything's own syntax) and returns up to `max` results, newest first.
+    pub fn query(&mut self, search: &str, max: u32) -> Result<Vec<Item>, Error> {
         let everything = everything_window().ok_or(Error::NotRunning)?;
         self.seq = self.seq.wrapping_add(1) & 0xFFFF;
         let id = REPLY_BASE | self.seq;
@@ -125,7 +110,7 @@ impl Client {
             0,                           // offset
             max,                         // max_results
             REQUEST_FILE_NAME | REQUEST_PATH,
-            sort,
+            SORT_DATE_MODIFIED_DESC,
         ];
         let mut buf: Vec<u8> = header.iter().flat_map(|v| v.to_le_bytes()).collect();
         buf.extend(search.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -280,7 +265,7 @@ mod live {
     #[ignore]
     fn live_query() {
         let mut c = Client::new().expect("client");
-        match c.query("Downloads", 5, SORT_DATE_MODIFIED_DESC) {
+        match c.query("Downloads", 5) {
             Ok(items) => items.iter().for_each(|i| println!("{} {}", if i.dir { "d" } else { "f" }, i.path)),
             Err(e) => println!("{e:?}"),
         }

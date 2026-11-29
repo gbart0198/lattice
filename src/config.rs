@@ -79,6 +79,10 @@ impl Default for General {
 #[serde(default)]
 pub struct Bar {
     pub enabled: bool,
+    /// "bar": a permanent bar across the top of the primary monitor, with space kept for it.
+    /// "pill": no bar; a pill of workspaces fades in at the top of the screen when the
+    /// workspace changes, then fades out. Default: "pill" on macOS, "bar" on Windows.
+    pub style: String,
     pub height: f32,
     pub font_size: f32,
     /// Font family for the bar (any installed font); empty uses the built-in Inter.
@@ -98,10 +102,27 @@ pub struct Bar {
     pub occupied: String,
 }
 
+pub const BAR_STYLE_BAR: &str = "bar";
+pub const BAR_STYLE_PILL: &str = "pill";
+
+impl Bar {
+    /// The bar is a pill that only shows on a workspace change (`style = "pill"`).
+    pub fn is_pill(&self) -> bool {
+        self.style == BAR_STYLE_PILL
+    }
+
+    /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
+    pub fn reserves_space(&self) -> bool {
+        self.enabled && !self.is_pill()
+    }
+}
+
 impl Default for Bar {
     fn default() -> Self {
         Self {
             enabled: true,
+            // macOS has its menu bar up there already; Windows users get the bar they know.
+            style: if cfg!(target_os = "macos") { BAR_STYLE_PILL } else { BAR_STYLE_BAR }.into(),
             height: 30.0,
             font_size: 13.0,
             font: String::new(),
@@ -203,7 +224,7 @@ pub struct Launcher {
     pub file_ctrl_enter: String,
     pub folder_enter: String,
     pub folder_ctrl_enter: String,
-    /// Folders lattice indexes itself when Everything isn't running; empty means your user folder.
+    /// Folders lattice indexes itself when the OS's file search (Everything, Spotlight) isn't running; empty means your user folder.
     pub index_roots: Vec<String>,
     /// Folder names that index skips, anywhere.
     pub index_exclude: Vec<String>,
@@ -373,8 +394,7 @@ impl Default for Config {
 }
 
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("lattice")
+    crate::platform::paths::config_base().join("lattice")
 }
 
 pub fn config_path() -> PathBuf {
@@ -417,6 +437,11 @@ pub fn load() -> Config {
     g.gaps_inner = g.gaps_inner.max(0);
     g.gaps_outer = g.gaps_outer.max(0);
     cfg.bar.height = cfg.bar.height.clamp(16.0, 80.0);
+    if ![BAR_STYLE_BAR, BAR_STYLE_PILL].contains(&cfg.bar.style.as_str()) {
+        let default = Bar::default().style;
+        log::error!("config: bar.style {:?} is not \"bar\" or \"pill\"; using {default:?}", cfg.bar.style);
+        cfg.bar.style = default;
+    }
     let b = &mut cfg.border;
     b.width = b.width.clamp(0.0, 20.0);
     b.radius = b.radius.clamp(0.0, 40.0);
@@ -452,16 +477,16 @@ pub enum Command {
     MoveWindow(Dir),
     Workspace(WsTarget),
     /// `window`: the window to move (`lattice msg`, by hwnd); `None` is the focused one.
-    MoveToWorkspace { target: WsTarget, follow: bool, window: Option<crate::win::Hwnd> },
+    MoveToWorkspace { target: WsTarget, follow: bool, window: Option<crate::platform::WindowId> },
     FocusMonitor(i32),
     MoveToMonitor(i32),
     Layout(Option<LayoutKind>),
     /// Expand the focused window toward a side by a ratio step (see `layout::resize_target`).
     ResizeDir(Dir, f32),
     /// These three act on the given window (`lattice msg`, by hwnd), else the focused one.
-    ToggleFloat(Option<crate::win::Hwnd>),
-    ToggleFullscreen(Option<crate::win::Hwnd>),
-    Close(Option<crate::win::Hwnd>),
+    ToggleFloat(Option<crate::platform::WindowId>),
+    ToggleFullscreen(Option<crate::platform::WindowId>),
+    Close(Option<crate::platform::WindowId>),
     Retile,
     Reload,
     Exec(String),
@@ -471,7 +496,7 @@ pub enum Command {
     WindowSearch,
     /// Switch to this window, its workspace and monitor (sent by the launcher and
     /// `lattice msg focus-window <hwnd>`; a keybind has no window to name).
-    FocusWindow(crate::win::Hwnd),
+    FocusWindow(crate::platform::WindowId),
     /// Hand the launcher the window list (sent by it, for the window prefix; not bindable).
     ListWindows,
     /// Open the settings window.
@@ -490,7 +515,7 @@ pub enum Command {
 impl Command {
     /// The window a command names explicitly, if any (`close 1234`): lattice refuses the
     /// command when it doesn't manage that window.
-    pub fn window(&self) -> Option<crate::win::Hwnd> {
+    pub fn window(&self) -> Option<crate::platform::WindowId> {
         match self {
             Command::MoveToWorkspace { window, .. } | Command::ToggleFloat(window) | Command::ToggleFullscreen(window) | Command::Close(window) => *window,
             Command::FocusWindow(h) => Some(*h),
@@ -501,16 +526,16 @@ impl Command {
 
 /// A window handle as `lattice query windows` prints it (decimal), or in hex (`0x1a2b`, as
 /// `lattice --list` and the log print it).
-fn parse_hwnd(s: &str) -> Result<crate::win::Hwnd, String> {
+fn parse_hwnd(s: &str) -> Result<crate::platform::WindowId, String> {
     let n = match s.strip_prefix("0x") {
-        Some(hex) => crate::win::Hwnd::from_str_radix(hex, 16).ok(),
-        None => s.parse::<crate::win::Hwnd>().ok(),
+        Some(hex) => crate::platform::WindowId::from_str_radix(hex, 16).ok(),
+        None => s.parse::<crate::platform::WindowId>().ok(),
     };
     n.filter(|h| *h > 0).ok_or_else(|| format!("bad window handle '{s}' (use an hwnd from `lattice query windows`)"))
 }
 
 /// An optional window handle: none given means the focused window.
-fn parse_opt_hwnd(s: &str) -> Result<Option<crate::win::Hwnd>, String> {
+fn parse_opt_hwnd(s: &str) -> Result<Option<crate::platform::WindowId>, String> {
     if s.is_empty() { Ok(None) } else { parse_hwnd(s).map(Some) }
 }
 

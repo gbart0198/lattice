@@ -18,7 +18,7 @@ and a top bar, with all of its UI drawn by [Rune](https://github.com/anomalyco/r
   Store apps included. Type a few letters, press Enter. Type `f` and a space to fuzzy-search
   files and folders instead: Enter opens, Ctrl+Enter shows a file in its folder or copies a
   folder's path (both configurable). It uses [Everything](https://www.voidtools.com) when it's
-  running, else lattice's own background index of your user folder.
+  running (Spotlight on macOS), else lattice's own background index of your user folder.
 - **Window search** (Win+J): fuzzy-search the titles and apps of every open window, on every
   workspace and monitor, most recently used first. Enter switches straight to it.
 - **Command mode**: type `>` and a space in the launcher to run commands: layouts, workspaces,
@@ -145,6 +145,34 @@ too. To start it elevated at sign-in, use a scheduled task instead of `-Autostar
 ```powershell
 schtasks /Create /TN lattice /TR "\"$env:LOCALAPPDATA\Programs\lattice\lattice.exe\"" /SC ONLOGON /RL HIGHEST
 ```
+
+## macOS (preview)
+
+lattice also runs on macOS, from the same code. It's early: it tiles, follows windows as they
+open and close, takes keybinds and answers `lattice msg/query/subscribe`, but there's no
+installer or app bundle yet. Build it with `cargo build --release` and run
+`target/release/lattice`.
+
+- **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
+  first start macOS asks you to allow it in System Settings → Privacy & Security →
+  Accessibility (for the binary, or for the terminal you start it from). Start lattice again
+  afterwards.
+- **Modifiers**: `super` is **Command** and `alt` is **Option**; Ctrl and Shift are themselves.
+  The default binds take Command+1…9, Command+Space and the rest from apps (and Spotlight) while
+  lattice runs. Rebind them in the config if you'd rather keep those.
+- **Workspaces** are lattice's own, not macOS Spaces (which apps can't drive). A window on a
+  hidden workspace is moved off-screen into a corner of its monitor, and moved back when you
+  switch to it. If lattice is killed, its next start brings those windows back.
+- **Files**: the config is `~/.config/lattice/config.toml` (or `$XDG_CONFIG_HOME/lattice`), with
+  the log beside it.
+- **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
+  disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
+- **Animations** need the Screen Recording permission as well (they glide snapshots of the
+  windows). Without it, windows move instantly. Core Animation plays each glide, at the
+  display's refresh rate. While a window glides, the real one waits out of sight in a corner,
+  and a window that redraws mid-glide shows its new content only when it lands.
+- **Not there yet**: command mode's system commands, an app bundle and updates. Only windows
+  on the current Space are managed, and keys are matched by their position on a US keyboard.
 
 ## Configuration
 
@@ -301,6 +329,12 @@ with `font` (any installed family; empty means the built-in Inter) and its size 
 While a fullscreen app (a game, a video, a browser in F11) is in front on the primary monitor,
 the bar hides and stops redrawing, so it costs the game nothing. It comes back when you switch
 to another window.
+
+Set `style = "pill"` under `[bar]` to swap the bar for a pill (the default on macOS). There's
+no permanent bar and no space is kept for one. When you switch workspace, your workspaces fade
+in as a pill at the top of the primary monitor (below the menu bar on macOS) and fade out about
+a second later. The pill uses the bar's colours, font and `app_display`. Clicks pass through
+it. `style = "bar"` brings the permanent bar back.
 
 ### Focus border
 
