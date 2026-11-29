@@ -44,6 +44,10 @@ check_for_updates = true
 
 [bar]
 enabled = true
+# "bar": a bar across the top of the primary monitor, always shown.
+# "pill": no bar; your workspaces fade in as a pill at the top of the screen when you switch
+# workspace, then fade out. The built-in default is "pill" on macOS and "bar" on Windows.
+# style = "bar"
 # Height in logical pixels (scaled by the display's DPI).
 height = 30
 font_size = 13

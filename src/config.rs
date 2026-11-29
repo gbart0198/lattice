@@ -79,6 +79,10 @@ impl Default for General {
 #[serde(default)]
 pub struct Bar {
     pub enabled: bool,
+    /// "bar": a permanent bar across the top of the primary monitor, with space kept for it.
+    /// "pill": no bar; a pill of workspaces fades in at the top of the screen when the
+    /// workspace changes, then fades out. Default: "pill" on macOS, "bar" on Windows.
+    pub style: String,
     pub height: f32,
     pub font_size: f32,
     /// Font family for the bar (any installed font); empty uses the built-in Inter.
@@ -98,10 +102,27 @@ pub struct Bar {
     pub occupied: String,
 }
 
+pub const BAR_STYLE_BAR: &str = "bar";
+pub const BAR_STYLE_PILL: &str = "pill";
+
+impl Bar {
+    /// The bar is a pill that only shows on a workspace change (`style = "pill"`).
+    pub fn is_pill(&self) -> bool {
+        self.style == BAR_STYLE_PILL
+    }
+
+    /// Whether tiling keeps a strip at the top of the primary monitor for the bar.
+    pub fn reserves_space(&self) -> bool {
+        self.enabled && !self.is_pill()
+    }
+}
+
 impl Default for Bar {
     fn default() -> Self {
         Self {
             enabled: true,
+            // macOS has its menu bar up there already; Windows users get the bar they know.
+            style: if cfg!(target_os = "macos") { BAR_STYLE_PILL } else { BAR_STYLE_BAR }.into(),
             height: 30.0,
             font_size: 13.0,
             font: String::new(),
@@ -416,6 +437,11 @@ pub fn load() -> Config {
     g.gaps_inner = g.gaps_inner.max(0);
     g.gaps_outer = g.gaps_outer.max(0);
     cfg.bar.height = cfg.bar.height.clamp(16.0, 80.0);
+    if ![BAR_STYLE_BAR, BAR_STYLE_PILL].contains(&cfg.bar.style.as_str()) {
+        let default = Bar::default().style;
+        log::error!("config: bar.style {:?} is not \"bar\" or \"pill\"; using {default:?}", cfg.bar.style);
+        cfg.bar.style = default;
+    }
     let b = &mut cfg.border;
     b.width = b.width.clamp(0.0, 20.0);
     b.radius = b.radius.clamp(0.0, 40.0);

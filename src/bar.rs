@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use rune::{Align, App, AppHandle, AppSpec, Color, Cx, El, Image, ImageCache, SurfaceFit, TextStyle, Tx, WindowOptions, WindowsWindowOptions, col, el, row, text};
+use rune::{
+    Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Image, ImageCache, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement,
+    OverlaySpec, SurfaceFit, TextStyle, Tx, WindowOptions, WindowSpec, WindowsWindowOptions, col, el, row, text,
+};
 
 use crate::config::{self, Command, WsTarget};
 use crate::shared::{self, Anchor, BAR_GEN, BarModel};
@@ -42,6 +45,9 @@ struct State {
     /// App icon images by `AppIcon::key`, and the keys whose pixels have arrived.
     icons: HashMap<u64, Image>,
     icons_ready: HashSet<u64>,
+    /// Pill style: the focused workspace the pill last saw, and its fade (Rune clock).
+    pill_ws: Option<usize>,
+    pill: PillTimer,
 }
 
 /// Rune's (sans, mono) family lists for a configured font name: the font first, then the
@@ -116,12 +122,18 @@ fn init() -> State {
         cache: None,
         icons: HashMap::new(),
         icons_ready: HashSet::new(),
+        pill_ws: None,
+        pill: PillTimer::default(),
     }
 }
 
 fn setup(s: &mut State, wake: rune::Waker) {
     shared::set_bar_waker(wake.clone());
     s.cache = Some(ImageCache::new(wake.clone()));
+    // The pill shows no CPU, memory or clock: nothing to sample.
+    if cfg().is_pill() {
+        return;
+    }
     std::thread::Builder::new()
         .name("lattice-sysinfo".into())
         .spawn(move || {
@@ -381,10 +393,14 @@ pub fn window(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
     if !bar_cfg.enabled {
         return None;
     }
+    if bar_cfg.is_pill() {
+        return pill_spec(bar_cfg);
+    }
     bar_spec(bar_cfg).map(|spec| spec.boxed())
 }
 
-fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
+/// Sets the theme and config statics from the bar's config; returns its font families.
+fn init_statics(bar_cfg: config::Bar) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
     let _ = THEME.set(Theme {
         bg: color(&bar_cfg.background, color(&fallback.background, Color::default())),
@@ -393,9 +409,14 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
         accent: color(&bar_cfg.accent, color(&fallback.accent, Color::default())),
         occupied: color(&bar_cfg.occupied, color(&fallback.occupied, Color::default())),
     });
-    let height = bar_cfg.height;
     let families = font_families(&bar_cfg.font);
     let _ = CFG.set(bar_cfg);
+    families
+}
+
+fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
+    let height = bar_cfg.height;
+    let families = init_statics(bar_cfg);
 
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
@@ -438,4 +459,186 @@ fn bar_spec(bar_cfg: config::Bar) -> Option<rune::WindowSpec<State>> {
     .on_quit(|_, _| shared::restore_hidden());
     let _ = APP.set(app.handle());
     Some(rune::WindowSpec::from_app("bar", app))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pill style (`bar.style = "pill"`): no permanent bar. The workspaces show as a floating pill at
+// the top of the primary monitor, fading in when the focused workspace changes and out again
+// after a moment. The pill is a click-through Rune overlay with the bar's state, theme and
+// workspace pills; its host app has no window of its own.
+
+/// How long the pill takes to fade in and out, and how long it stays after the last change.
+const PILL_FADE_IN_S: f32 = 0.12;
+const PILL_FADE_OUT_S: f32 = 0.35;
+const PILL_HOLD_S: f64 = 0.9;
+/// Gap between the top of the work area (below the macOS menu bar) and the pill, in points.
+const PILL_MARGIN: f32 = 8.0;
+/// Room around the pill inside its overlay for the shadow, in points.
+const PILL_PAD: f32 = 12.0;
+
+static PILL: OnceLock<rune::OverlayHandle<State>> = OnceLock::new();
+
+/// Whether a change of focused workspace from `seen` to `now` shows the pill. Not the first
+/// workspace lattice reports at startup, and not one going away (no workspace focused).
+fn pill_flashes(seen: Option<usize>, now: Option<usize>) -> bool {
+    seen.is_some() && now.is_some() && seen != now
+}
+
+/// The pill's fade, the same on every OS: the view fades the pill's opacity in and out, and
+/// the overlay window is only there while it shows. (Rune's window fades differ by OS: on
+/// Windows a fade-in shows the window at once.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PillTimer {
+    /// The opacity the view heads for: shown (1) or faded (0).
+    on: bool,
+    /// When to start fading out.
+    fade_at: Option<f64>,
+    /// When the fade-out is over and the window goes.
+    hide_at: Option<f64>,
+}
+
+#[derive(Debug, PartialEq)]
+enum PillWindow {
+    Show,
+    Hide,
+    Keep,
+}
+
+impl PillTimer {
+    /// One poll at time `t`; `flash` when the workspace just changed. Says what to do with the
+    /// window, and when to poll again.
+    fn step(&mut self, flash: bool, t: f64) -> (PillWindow, Option<f64>) {
+        if flash {
+            // Also catches a fade-out under way, so quick switches keep the pill up.
+            let window = if self.on || self.hide_at.is_some() { PillWindow::Keep } else { PillWindow::Show };
+            *self = PillTimer { on: true, fade_at: Some(t + PILL_HOLD_S), hide_at: None };
+            return (window, self.fade_at);
+        }
+        if self.fade_at.is_some_and(|due| t >= due) {
+            let gone = t + PILL_FADE_OUT_S as f64;
+            *self = PillTimer { on: false, fade_at: None, hide_at: Some(gone) };
+            return (PillWindow::Keep, Some(gone));
+        }
+        if self.hide_at.is_some_and(|due| t >= due) {
+            self.hide_at = None;
+            return (PillWindow::Hide, None);
+        }
+        (PillWindow::Keep, None)
+    }
+}
+
+fn pill_poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let mut changed = poll(s, t, tx);
+    let now = s.model.workspaces.iter().find(|w| w.focused).map(|w| w.number);
+    let seen = std::mem::replace(&mut s.pill_ws, now);
+    let before = s.pill.on;
+    let (window, wake) = s.pill.step(pill_flashes(seen, now), t);
+    changed |= s.pill.on != before;
+    if let Some(p) = PILL.get() {
+        match window {
+            PillWindow::Show => p.show(),
+            PillWindow::Hide => p.hide(),
+            PillWindow::Keep => {}
+        }
+    }
+    if let Some(due) = wake {
+        tx.wake_at(due);
+    }
+    changed
+}
+
+fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
+    let t = theme();
+    let c = cfg();
+    let pill_h = (c.height - 8.0).max(14.0);
+    let mut spaces = row().key("pill").px(4.0).py(4.0).gap(6.0).center_y().radius(pill_h / 2.0 + 4.0)
+        .fill(t.bg)
+        .shadow(4.0, 16.0, Color::BLACK.alpha(0.35))
+        .opacity(if s.pill.on { 1.0 } else { 0.0 })
+        .opacity_motion(rune::Curve::ease_in_out(if s.pill.on { PILL_FADE_IN_S } else { PILL_FADE_OUT_S }));
+    for ws in &s.model.workspaces {
+        if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
+            spaces = spaces.child(workspace_pill(s, ws, pill_h));
+        }
+    }
+    // The root stays clear: only the pill draws.
+    row().w_full().h_full().justify_center().items_start().pt(PILL_PAD).child(spaces)
+}
+
+fn pill_spec(bar_cfg: config::Bar) -> Option<rune::AnyWindowSpec> {
+    let height = bar_cfg.height;
+    let families = init_statics(bar_cfg);
+    let monitors = win::monitors();
+    let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
+        log::error!("no monitors found; workspace pill disabled");
+        return None;
+    };
+    // A strip as wide as the work area, just below its top edge (the menu bar on macOS); the
+    // pill is centred in it and the rest stays transparent and click-through.
+    let pt = |px: i32| px as f32 / primary.scale;
+    let (w, h) = (pt(primary.work.w), height + 2.0 * PILL_PAD);
+    let x = pt(primary.work.x - primary.rect.x);
+    let y = pt(primary.work.y - primary.rect.y) + PILL_MARGIN - PILL_PAD;
+    log::info!("workspace pill: {w}x{h} at ({x}, {y}) on the primary monitor");
+
+    let mut app = App::new(AppSpec::<()> { families, ..AppSpec::new("lattice-bar", (1.0, 1.0), || (), |_, _| el()) })
+        .windowless()
+        // Rune may end the process right after quitting: put every window lattice hid back first.
+        .on_quit(|_, _| shared::restore_hidden());
+    let overlay = app.overlay(
+        OverlaySpec::new("lattice workspaces", (w, h), pill_view)
+            .options(OverlayOptions {
+                display: DisplayTarget::Primary,
+                placement: Some(OverlayPlacement::Rect { x, y, width: w, height: h }),
+                input: OverlayInput::None,
+                keys: KeyPolicy::None,
+                // Made at startup, so the first switch shows it at once.
+                prewarm: true,
+                ..Default::default()
+            })
+            .setup(setup)
+            .poll(pill_poll)
+            // The fade-in the poll starts as it shows the window plays once it's on screen.
+            .animate_reveal(),
+        init(),
+    );
+    let _ = PILL.set(overlay);
+    Some(WindowSpec::from_app("bar", app).options(WindowOptions { transparent: true, ..Default::default() }).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PILL_FADE_OUT_S, PILL_HOLD_S, PillTimer, PillWindow, pill_flashes};
+
+    #[test]
+    fn pill_fades_in_holds_fades_out_then_hides() {
+        let mut p = PillTimer::default();
+        assert_eq!(p.step(true, 10.0), (PillWindow::Show, Some(10.0 + PILL_HOLD_S)));
+        assert!(p.on);
+        assert_eq!(p.step(false, 10.5), (PillWindow::Keep, None), "still holding");
+        let gone = 10.0 + PILL_HOLD_S + PILL_FADE_OUT_S as f64;
+        assert_eq!(p.step(false, 10.0 + PILL_HOLD_S), (PillWindow::Keep, Some(gone)));
+        assert!(!p.on, "fading out");
+        assert_eq!(p.step(false, gone), (PillWindow::Hide, None));
+        assert_eq!(p, PillTimer::default());
+    }
+
+    #[test]
+    fn a_switch_while_shown_or_fading_keeps_the_window_and_restarts_the_hold() {
+        let mut p = PillTimer::default();
+        p.step(true, 0.0);
+        assert_eq!(p.step(true, 0.5), (PillWindow::Keep, Some(0.5 + PILL_HOLD_S)));
+        p.step(false, 0.5 + PILL_HOLD_S);
+        assert!(!p.on && p.hide_at.is_some());
+        assert_eq!(p.step(true, 1.5), (PillWindow::Keep, Some(1.5 + PILL_HOLD_S)));
+        assert!(p.on && p.hide_at.is_none(), "back up, and the pending hide is dropped");
+    }
+
+    #[test]
+    fn pill_shows_on_a_workspace_change_only() {
+        assert!(pill_flashes(Some(1), Some(2)));
+        assert!(!pill_flashes(Some(2), Some(2)), "same workspace: an app or title changed");
+        assert!(!pill_flashes(None, Some(1)), "lattice starting up");
+        assert!(!pill_flashes(Some(1), None));
+    }
 }

@@ -259,7 +259,7 @@ impl Wm {
         self.monitors = win::monitors()
             .into_iter()
             .map(|info| {
-                let bar_px = if self.cfg.bar.enabled && info.primary { (self.cfg.bar.height * info.scale).round() as i32 } else { 0 };
+                let bar_px = if self.cfg.bar.reserves_space() && info.primary { (self.cfg.bar.height * info.scale).round() as i32 } else { 0 };
                 Monitor { info, bar_px }
             })
             .collect();

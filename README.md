@@ -330,6 +330,12 @@ While a fullscreen app (a game, a video, a browser in F11) is in front on the pr
 the bar hides and stops redrawing, so it costs the game nothing. It comes back when you switch
 to another window.
 
+Set `style = "pill"` under `[bar]` to swap the bar for a pill (the default on macOS). There's
+no permanent bar and no space is kept for one. When you switch workspace, your workspaces fade
+in as a pill at the top of the primary monitor (below the menu bar on macOS) and fade out about
+a second later. The pill uses the bar's colours, font and `app_display`. Clicks pass through
+it. `style = "bar"` brings the permanent bar back.
+
 ### Focus border
 
 The focused window gets a glowing rounded frame, drawn by Rune on a transparent, click-through
