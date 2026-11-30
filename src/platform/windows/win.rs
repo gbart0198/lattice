@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -504,61 +504,73 @@ pub fn monitor_at(p: (i32, i32)) -> isize {
     unsafe { MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST).0 as isize }
 }
 
-/// Applies Windows Acrylic blur behind the window (`SetWindowCompositionAttribute` with
-/// `ACCENT_ENABLE_ACRYLICBLURBEHIND`). Used for the bar when `[general] glass` is on: it's a
-/// stationary, non-resizable window, and Windows 11's `DWMWA_SYSTEMBACKDROP_TYPE` falls back to
-/// a solid fill when a window is unfocused (and the bar uses `WS_EX_NOACTIVATE`).
+/// Puts the system's Acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`) behind the window, in dark
+/// mode, with the frame extended over the whole window so it shows through the transparent
+/// pixels. Used for the bar when `[general] glass` is on. The undocumented
+/// `SetWindowCompositionAttribute` accent can't be used: on Rune's DirectComposition windows
+/// (`WS_EX_NOREDIRECTIONBITMAP`) it paints its tint and blurs nothing. Also takes `WS_SYSMENU`
+/// off, or DWM draws a close button on the extended frame.
+///
+/// DWM draws a system backdrop only while its window is active, and the bar never is
+/// (`WS_EX_NOACTIVATE`): left alone it shows a flat fallback colour. So a subclass tells the
+/// window it's active (`WM_NCACTIVATE`) whenever it shows, and keeps it that way.
 pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::core::{s, w};
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
 
     let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
-    let hwnd = HWND(handle.hwnd.get() as *mut c_void);
-
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: u32,
-        data: *mut c_void,
-        size: usize,
-    }
-    type SetWindowCompositionAttributeFn =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-
-    const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-
+    let h = HWND(handle.hwnd.get() as *mut c_void);
     unsafe {
-        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
-            log::warn!("acrylic: user32.dll not loaded");
-            return;
-        };
-        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
-            log::warn!("acrylic: SetWindowCompositionAttribute unavailable");
-            return;
-        };
-        let set_attr: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
-        // Minimal non-zero alpha (0x01) avoids the Win10/11 alpha==0 acrylic bug while letting
-        // Rune's own translucent background fill supply the exact tint and opacity.
-        let mut policy = AccentPolicy {
-            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-            accent_flags: 2,
-            gradient_color: 0x0100_0000,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttribData {
-            attrib: WCA_ACCENT_POLICY,
-            data: (&raw mut policy).cast(),
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-        if !set_attr(hwnd, &mut data).as_bool() {
-            log::warn!("acrylic: SetWindowCompositionAttribute failed");
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let next = style & !(WS_SYSMENU.0 as isize);
+        if next != style {
+            SetWindowLongPtrW(h, GWL_STYLE, next);
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
+        }
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
+        let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(h, &all);
+        let kind = DWMSBT_TRANSIENTWINDOW;
+        if DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const c_void, 4).is_err() {
+            log::warn!("acrylic: the system backdrop needs Windows 11 22H2 or later");
+        }
+        if !SetWindowSubclass(h, Some(always_active), 1, 0).as_bool() {
+            log::warn!("acrylic: couldn't keep the bar active; its backdrop may show flat");
+        }
+        if IsWindowVisible(h).as_bool() {
+            look_active(h);
         }
     }
+}
+
+/// Square corners (it's an edge bar), and the window told it's active so DWM draws its backdrop.
+/// Done each time the window shows: neither sticks before then.
+fn look_active(h: HWND) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    let square = DWMWCP_DONOTROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &square as *const _ as *const c_void, 4);
+        let _ = PostMessageW(Some(h), WM_NCACTIVATE, WPARAM(1), LPARAM(0));
+    }
+}
+
+/// The bar's subclass (`enable_acrylic`): answers every `WM_NCACTIVATE` as "active", so DWM keeps
+/// drawing the backdrop, and re-applies `look_active` whenever the window shows (at startup,
+/// and after a fullscreen app hid the bar).
+unsafe extern "system" fn always_active(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    // SAFETY: WM_WINDOWPOSCHANGED's lParam points at a WINDOWPOS for the length of the call.
+    let shown = msg == WM_WINDOWPOSCHANGED && unsafe { &*(lp.0 as *const WINDOWPOS) }.flags.contains(SWP_SHOWWINDOW);
+    let wp = if msg == WM_NCACTIVATE { WPARAM(1) } else { wp };
+    let result = unsafe { DefSubclassProc(h, msg, wp, lp) };
+    if shown {
+        look_active(h);
+    }
+    result
 }
