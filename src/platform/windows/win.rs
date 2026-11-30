@@ -551,11 +551,6 @@ pub fn monitor_at(p: (i32, i32)) -> isize {
 /// (`WS_EX_NOACTIVATE`): left alone it shows a flat fallback colour. So a subclass tells the
 /// window it's active (`WM_NCACTIVATE`) whenever it shows, and keeps it that way.
 pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
-    use windows::Win32::Graphics::Dwm::{
-        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
-        DwmSetWindowAttribute,
-    };
-    use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::Shell::SetWindowSubclass;
 
     let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
@@ -568,6 +563,31 @@ pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
             let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
             let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
         }
+    }
+    glass_backdrop(raw);
+    unsafe {
+        if !SetWindowSubclass(h, Some(always_active), 1, 0).as_bool() {
+            log::warn!("acrylic: couldn't keep the bar active; its backdrop may show flat");
+        }
+        if IsWindowVisible(h).as_bool() {
+            look_active(h);
+        }
+    }
+}
+
+/// The system's Acrylic backdrop behind a normal, activatable window (the settings window): dark
+/// mode, the frame extended over the whole window, and `DWMSBT_TRANSIENTWINDOW`. Like any
+/// Windows 11 system backdrop it shows flat while its window is inactive.
+pub fn glass_backdrop(raw: rune::raw_window_handle::RawWindowHandle) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+
+    let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
+    let h = HWND(handle.hwnd.get() as *mut c_void);
+    unsafe {
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
         let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
@@ -575,12 +595,6 @@ pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
         let kind = DWMSBT_TRANSIENTWINDOW;
         if DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const c_void, 4).is_err() {
             log::warn!("acrylic: the system backdrop needs Windows 11 22H2 or later");
-        }
-        if !SetWindowSubclass(h, Some(always_active), 1, 0).as_bool() {
-            log::warn!("acrylic: couldn't keep the bar active; its backdrop may show flat");
-        }
-        if IsWindowVisible(h).as_bool() {
-            look_active(h);
         }
     }
 }

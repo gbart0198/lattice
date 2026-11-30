@@ -29,6 +29,16 @@ const ALIGNS: [&str; 3] = ["left", "center", "right"];
 const ANIM_STYLES: [&str; 2] = ["fancy", "fast"];
 /// The animation picker: off, or one of `ANIM_STYLES`.
 const ANIMATIONS: [&str; 3] = ["off", "fancy", "fast"];
+/// The settings window's background fill over the glass (Windows): the launcher's amount, since
+/// both are normal, activatable cards.
+const WIN_GLASS_SETTINGS_ALPHA: f32 = 0.78;
+/// The `window` fill's alpha over the glass, from `run()`; 1.0 when the window is opaque
+/// (glass off, macOS, or a headless preview).
+static GLASS_FILL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+fn glass_fill() -> f32 {
+    GLASS_FILL.get().copied().unwrap_or(1.0)
+}
 
 struct Bind {
     id: u64,
@@ -109,6 +119,10 @@ struct S {
     accent: TextEdit,
     occupied: TextEdit,
     glass: bool,
+    /// The glass slider's value, and whether it goes to `general.glass_opacity` (set once the
+    /// slider moves; an untouched one leaves the key alone).
+    glass_opacity: f32,
+    glass_opacity_set: bool,
     // [border]
     border_enabled: bool,
     border_width: f32,
@@ -184,6 +198,8 @@ fn init() -> S {
         })
         .collect();
     let n = (binds.len() + apps.len()) as u64;
+    // The glass slider shows the config's value, or the bar's built-in amount for this OS.
+    let bar_glass = if cfg!(windows) { crate::bar::WIN_GLASS_BAR_ALPHA } else { crate::bar::GLASS_BAR_ALPHA };
     let mut s = S {
         tab: 0,
         layout: idx(&LAYOUTS, g.layout.name()),
@@ -228,6 +244,8 @@ fn init() -> S {
         accent: TextEdit::new(b.accent.clone()),
         occupied: TextEdit::new(b.occupied.clone()),
         glass: g.glass,
+        glass_opacity: g.glass_fill(bar_glass),
+        glass_opacity_set: g.glass_opacity.is_some(),
         border_enabled: br.enabled,
         border_width: br.width,
         border_radius: br.radius,
@@ -256,14 +274,14 @@ fn init() -> S {
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_style, s.bar_position, s.pill_position, s.bar_width, s.bar_align, s.bar_margin,
         s.pill_align, s.pill_margin, s.pill_gap, s.bar_height, s.font_size, s.clock_format.text, s.show_title,
         s.show_cpu,
         s.show_memory, s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text,
-        s.muted.text, s.accent.text, s.occupied.text, s.glass, s.border_enabled, s.border_width, s.border_radius,
-        s.border_color.text, s.glow, s.glow_opacity
+        s.muted.text, s.accent.text, s.occupied.text, s.glass, s.glass_opacity, s.glass_opacity_set,
+        s.border_enabled, s.border_width, s.border_radius, s.border_color.text, s.glow, s.glow_opacity
     )
 }
 
@@ -446,6 +464,9 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "general", "check_for_updates", s.check_updates);
     if cfg!(any(target_os = "macos", windows)) {
         set(&mut doc, "general", "glass", s.glass);
+        if s.glass_opacity_set {
+            set(&mut doc, "general", "glass_opacity", round2(s.glass_opacity));
+        }
     }
 
     set(&mut doc, "animations", "enabled", s.anim_enabled);
@@ -627,6 +648,16 @@ fn slider(p: &P, key: &str, label: &str, v: f32, lo: f32, hi: f32, step: f32, fm
     setting_row(p, key, label, None, control)
 }
 
+/// The glass opacity slider: moving it writes `glass_opacity`, and it's dimmed while glass is
+/// off.
+fn glass_opacity_row(s: &S, p: &P) -> El {
+    let row = slider(p, "glass-op", "Glass opacity", s.glass_opacity, 0.0, 1.0, 0.05, pct, |s: &mut S| {
+        s.glass_opacity_set = true;
+        &mut s.glass_opacity
+    });
+    row.opacity(if s.glass { 1.0 } else { 0.4 })
+}
+
 fn choice(p: &P, key: &str, label: &str, hint: Option<&str>, options: &[&str], current: usize, acc: fn(&mut S) -> &mut usize) -> El {
     let k = kit(p);
     let seg = SegmentedControl::new(options, Some(current)).label(label.to_string()).fit().on_pick(move |s: &mut S, i, _| *acc(s) = i);
@@ -693,7 +724,10 @@ fn general_tab(s: &S, p: &P) -> Vec<El> {
         } else {
             ("Liquid Glass", "Translucent glass behind the bar, workspace pill and launcher (restart required)")
         };
-        sections.push(section(p, "display-sec", "Display", vec![toggle(p, "display-glass", label, Some(hint), s.glass, |s| &mut s.glass)]));
+        sections.push(section(p, "display-sec", "Display", vec![
+            toggle(p, "display-glass", label, Some(hint), s.glass, |s| &mut s.glass),
+            glass_opacity_row(s, p),
+        ]));
     }
     sections.push(section(p, "update-sec", "", vec![
         update_row(s, p),
@@ -1202,7 +1236,15 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
             .build(&k),
     );
 
-    let window = col().key("window").w_full().h_full().fill(p.t.bg).child(header).child(tabs).child(content).child(footer);
+    let window = col()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(p.t.bg.alpha(glass_fill()))
+        .child(header)
+        .child(tabs)
+        .child(content)
+        .child(footer);
     rune_kit::root(window, overlays)
 }
 
@@ -1211,6 +1253,17 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
 
 pub fn run() {
     use crate::platform::process;
+    // The window follows `[general] glass` on Windows: a translucent fill over the Acrylic
+    // backdrop. macOS stays opaque. Headless `--snap` runs have no window, so they stay opaque.
+    let cfg: Config = config::load();
+    let glass = cfg!(windows) && cfg.general.use_glass() && !rune::is_headless();
+    if glass && std::env::var_os(crate::WHOLE_FRAMES_ENV).is_none() {
+        // SAFETY: no other thread exists yet. Rune otherwise ghosts text on a transparent
+        // window; `exec` binds and the settings window remove the variable for the programs
+        // they start.
+        unsafe { std::env::set_var(crate::WHOLE_FRAMES_ENV, "1") };
+    }
+    let _ = GLASS_FILL.set(if glass { cfg.general.glass_fill(WIN_GLASS_SETTINGS_ALPHA) } else { 1.0 });
     process::set_dpi_aware();
     // One settings window: a second Win+Alt+Comma brings the first to the front.
     let Some(guard) = process::single_instance("lattice-settings") else {
@@ -1328,7 +1381,14 @@ pub fn run() {
         ],
         ..AppSpec::new(TITLE, (lw, lh), init, view)
     })
-        .window_options(WindowOptions { always_on_top: true, position, ..Default::default() })
+        .window_options(WindowOptions { transparent: glass, always_on_top: true, position, ..Default::default() })
+        .on_window(move |w| {
+            // Windows: the Acrylic backdrop behind the whole window; the view's translucent fill
+            // tints it.
+            if glass {
+                let _ = w.with_raw_handle(|h| win::glass_backdrop(h.as_raw()));
+            }
+        })
         .color_scheme(ColorScheme::Dark)
         .run();
 }
@@ -1352,12 +1412,14 @@ mod tests {
         assert_eq!((s.pill_align, s.pill_margin), (1, 8.0));
         assert_eq!(s.pill_gap, 6.0);
         assert_eq!(s.bar_style, idx(&STYLES, &Config::default().bar.style));
+        assert!(!s.glass_opacity_set, "the default config leaves glass_opacity unset");
         // Animations apply on reload: turning them on asks for no restart.
         s.anim_enabled = true;
         s.anim_style = 1;
         save(&mut s).expect("save animations");
         let cfg: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cfg.animations.active(), Some(config::AnimStyle::Fast));
+        assert_eq!(cfg.general.glass_opacity, None, "an untouched opacity slider writes nothing");
         assert!(!s.restart_needed, "animations apply without a restart");
 
         let before = s.binds.len();
@@ -1374,12 +1436,15 @@ mod tests {
         s.pill_align = 0;
         s.pill_margin = 4.0;
         s.pill_gap = 12.0;
+        s.glass_opacity = 0.5;
+        s.glass_opacity_set = true;
         s.binds.push(Bind { id: 999, chord: TextEdit::new("super+shift+t"), command: TextEdit::new("exec wt.exe") });
         save(&mut s).expect("save");
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("gaps_inner = 20"));
         assert!(text.contains("glow_opacity = 0.7"));
+        assert!(text.contains("glass_opacity = 0.5"), "a moved slider writes its value");
         assert!(text.contains("layout = \"master\""));
         assert!(text.contains("font = \"Segoe UI\""));
         assert!(text.contains("# Gaps in logical pixels: between tiled windows"), "comments survive");
@@ -1389,6 +1454,7 @@ mod tests {
         assert_eq!((cfg.bar.width, cfg.bar.align, cfg.bar.margin), (60.0, config::Align::Right, 12.0));
         assert_eq!((cfg.bar.pill_align, cfg.bar.pill_margin), (config::Align::Left, 4.0));
         assert_eq!(cfg.bar.pill_gap, 12.0);
+        assert_eq!(cfg.general.glass_opacity, Some(0.5));
         assert_eq!(cfg.keybinds.len(), before + 1);
         assert_eq!(cfg.keybinds["super+shift+t"], "exec wt.exe");
         assert!(s.restart_needed, "border change needs a restart");

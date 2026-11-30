@@ -383,6 +383,8 @@ On macOS, `glass = true` under `[general]` (the default there) gives the bar, wo
 launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26). On Windows it's
 off by default: `glass = true` puts Acrylic blur behind the bar and the launcher (the pill stays
 opaque), which costs about 125–150 MB more memory. Set `glass = false` for the opaque look.
+`glass_opacity` sets how much of lattice's own background colour sits over the backdrop: 0.0
+shows the blur alone, 1.0 is opaque, and leaving it unset keeps each surface's own amount.
 
 ### Focus border
 

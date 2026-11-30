@@ -68,6 +68,11 @@ check_for_updates = true
 # the launcher (the pill stays opaque); they then draw on the GPU, about 125-150 MB more
 # memory. Default: true on macOS, false on Windows. Takes effect on restart.
 # glass = true
+# How opaque lattice's own background colour is over the glass: 0.0 is the backdrop alone,
+# 1.0 hides the blur. Unset keeps the built-in amounts (about 0.72 for the bar and 0.78 for
+# the launcher on Windows, 0.5 for the bar and pill and 0.58 for the launcher on macOS).
+# Takes effect on restart.
+# glass_opacity = 0.6
 
 # =============================================================================================
 # Bar: workspaces, window title, stats and clock on the primary monitor

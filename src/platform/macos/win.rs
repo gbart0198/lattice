@@ -894,6 +894,9 @@ pub fn monitor_at(p: (i32, i32)) -> isize {
 /// Acrylic backdrop is Windows-only.
 pub fn enable_acrylic(_raw: rune::raw_window_handle::RawWindowHandle) {}
 
+/// Acrylic backdrop is Windows-only.
+pub fn glass_backdrop(_raw: rune::raw_window_handle::RawWindowHandle) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

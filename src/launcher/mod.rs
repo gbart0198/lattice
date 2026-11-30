@@ -72,6 +72,9 @@ pub struct Options {
     pub style: Style,
     /// Glass backdrop behind the launcher: Liquid Glass on macOS, Acrylic on Windows.
     pub glass: bool,
+    /// `[general] glass_opacity`: how opaque the launcher's background fill over the glass is
+    /// (0.0 all backdrop, 1.0 opaque); unset keeps the platform's built-in amount.
+    pub glass_opacity: Option<f32>,
     /// Rune's (sans, mono) font family lists.
     pub families: (&'static str, &'static str),
     /// Window width in logical pixels.
@@ -229,7 +232,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
     if glass {
         log::info!("launcher surface: glass");
     }
-    ui::set_style(opts.style, opts.max_results, glass);
+    ui::set_style(opts.style, opts.max_results, glass, opts.glass_opacity);
     let history = rank::History::load(opts.data_dir.join("launcher-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(opts.data_dir.join("launcher-file-history.tsv"))));
     let (searcher, search_rx) = files::searcher();
@@ -316,7 +319,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
 pub fn preview(opts: Options) {
     let (jobs, _rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    ui::set_style(opts.style, opts.max_results, false);
+    ui::set_style(opts.style, opts.max_results, false, opts.glass_opacity);
     let history = rank::History::load(std::env::temp_dir().join("lattice-preview-history.tsv"));
     let file_history = Arc::new(Mutex::new(rank::History::load(std::env::temp_dir().join("lattice-preview-files.tsv"))));
     let (searcher, _search_rx) = files::searcher();
