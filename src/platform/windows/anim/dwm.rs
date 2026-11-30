@@ -88,13 +88,14 @@ impl Dwm {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             self.overlay = Some((hwnd, area));
         }
-        self.pill = pill_window();
+        self.pill = win::pill_window();
         self.overlay
     }
 
-    /// Keeps the overlay over every other window but the workspace pill. Other always-on-top
-    /// windows (the bar, the focus border, an app's) can be raised over it mid-animation. A
-    /// cheap check; the order rarely changes.
+    /// Keeps the overlay over every other window but the workspace pill: with the pill showing,
+    /// the overlay goes straight below it (never above, even for the moment before the pill's
+    /// posted raise lands). Other always-on-top windows (the bar, the focus border, an app's) can
+    /// be raised over it mid-animation. A cheap check; the order rarely changes.
     fn keep_on_top(&self, overlay: HWND) {
         unsafe {
             let top = GetTopWindow(None).ok();
@@ -105,7 +106,7 @@ impl Dwm {
                     }
                 }
                 Some(pill) => {
-                    let _ = SetWindowPos(overlay, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(overlay, Some(pill), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     // The pill belongs to the main thread: posted, so this thread never waits on it.
                     let _ = SetWindowPos(
                         pill,
@@ -124,15 +125,6 @@ impl Dwm {
             }
         }
     }
-}
-
-/// This process's workspace pill window, if it has one.
-fn pill_window() -> Option<HWND> {
-    let title = windows::core::HSTRING::from(crate::bar::PILL_TITLE);
-    let hwnd = unsafe { FindWindowW(None, &title) }.ok()?;
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    (pid == std::process::id()).then_some(hwnd)
 }
 
 impl Backend for Dwm {

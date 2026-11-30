@@ -42,11 +42,14 @@ const ICON_CACHE: usize = 64;
 pub(super) const GLASS_RADIUS: f32 = 16.0;
 const GLASS_LAUNCHER_ALPHA: f32 = 0.58;
 const GLASS_RIM_ALPHA: f32 = 0.14;
+/// The launcher's background fill over Windows' Acrylic blur: its tint is nearly clear, so the
+/// fill supplies the colour.
+const WIN_GLASS_LAUNCHER_ALPHA: f32 = 0.78;
 
-static STYLE: OnceLock<(Style, usize, bool)> = OnceLock::new();
+static STYLE: OnceLock<(Style, usize, bool, Option<f32>)> = OnceLock::new();
 
-pub fn set_style(style: Style, max_results: usize, glass: bool) {
-    let _ = STYLE.set((style, max_results.clamp(1, 20), glass));
+pub fn set_style(style: Style, max_results: usize, glass: bool, glass_opacity: Option<f32>) {
+    let _ = STYLE.set((style, max_results.clamp(1, 20), glass, glass_opacity));
 }
 
 pub fn style() -> &'static Style {
@@ -59,6 +62,12 @@ pub(super) fn max_results() -> usize {
 
 fn glass() -> bool {
     STYLE.get().is_some_and(|s| s.2)
+}
+
+/// The alpha of the launcher's background fill over the glass: `glass_opacity` when set (kept
+/// within 0.0..=1.0), else the platform's built-in `alpha`.
+fn glass_fill(alpha: f32) -> f32 {
+    STYLE.get().and_then(|s| s.3).map_or(alpha, |o| o.clamp(0.0, 1.0))
 }
 
 fn row_fill(on: bool, t: &Style) -> Color {
@@ -762,13 +771,17 @@ fn build(s: &State, _cx: &mut Cx<State>) -> El {
         .child(body)
         .child(hairline(t))
         .child(footer(s, t));
-    if glass() {
+    if glass() && cfg!(windows) {
+        // DWM already rounds the window's corners (8px) and the Acrylic covers the whole window,
+        // so the view neither clips, rounds nor borders anything.
+        content.fill(t.background.alpha(glass_fill(WIN_GLASS_LAUNCHER_ALPHA)))
+    } else if glass() {
         let frosted = content
             .key("launcher-frost")
             .radius(GLASS_RADIUS)
             .continuous_corners()
             .clip_rounded(GLASS_RADIUS)
-            .fill(t.background.alpha(GLASS_LAUNCHER_ALPHA))
+            .fill(t.background.alpha(glass_fill(GLASS_LAUNCHER_ALPHA)))
             .border(1.0, t.foreground.alpha(GLASS_RIM_ALPHA));
         el().key("launcher-card")
             .w_full()

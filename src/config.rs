@@ -110,15 +110,26 @@ pub struct General {
     pub mouse_follows_focus: bool,
     /// Look for a newer release on GitHub once a day (the installed copy only).
     pub check_for_updates: bool,
-    /// macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
-    /// workspace pill and launcher. Default: `true` on macOS, `false` on Windows.
+    /// macOS: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar, workspace
+    /// pill and launcher. Windows: Acrylic blur behind the bar and launcher (the pill stays
+    /// opaque). Default: `true` on macOS, `false` on Windows, where the blur costs GPU memory.
     pub glass: bool,
+    /// How opaque lattice's own background colour is over the glass backdrop, from 0.0 (all
+    /// backdrop) to 1.0 (opaque, hides the blur). Unset keeps each surface's built-in amount.
+    pub glass_opacity: Option<f32>,
 }
 
 impl General {
-    /// Whether the macOS Liquid Glass backdrop is active for the bar, pill and launcher.
+    /// Whether the glass backdrop is active for the bar and launcher on this OS; the pill
+    /// never gets one on Windows.
     pub fn use_glass(&self) -> bool {
-        cfg!(target_os = "macos") && self.glass
+        (cfg!(target_os = "macos") || cfg!(windows)) && self.glass
+    }
+
+    /// The alpha of lattice's background fill over the glass: `glass_opacity` when set (kept
+    /// within 0.0..=1.0), else the surface's `builtin` amount.
+    pub fn glass_fill(&self, builtin: f32) -> f32 {
+        self.glass_opacity.map_or(builtin, |o| o.clamp(0.0, 1.0))
     }
 }
 
@@ -137,6 +148,7 @@ impl Default for General {
             mouse_follows_focus: false,
             check_for_updates: true,
             glass: cfg!(target_os = "macos"),
+            glass_opacity: None,
         }
     }
 }
@@ -1209,10 +1221,26 @@ mod tests {
 
         let on = toml::from_str::<Config>("[general]\nglass = true").unwrap();
         assert!(on.general.glass);
-        assert_eq!(on.general.use_glass(), cfg!(target_os = "macos"));
+        assert_eq!(on.general.use_glass(), cfg!(any(target_os = "macos", windows)));
 
         let off = toml::from_str::<Config>("[general]\nglass = false").unwrap();
         assert!(!off.general.glass);
         assert!(!off.general.use_glass());
+    }
+
+    #[test]
+    fn general_glass_opacity_parses_and_is_clamped() {
+        let def = Config::default();
+        assert_eq!(def.general.glass_opacity, None);
+        assert_eq!(def.general.glass_fill(0.72), 0.72, "unset keeps each surface's amount");
+
+        let set = toml::from_str::<Config>("[general]\nglass_opacity = 0.6").unwrap();
+        assert_eq!(set.general.glass_opacity, Some(0.6));
+        assert_eq!(set.general.glass_fill(0.5), 0.6, "a set value overrides the built-in");
+
+        let over = toml::from_str::<Config>("[general]\nglass_opacity = 4.0").unwrap();
+        assert_eq!(over.general.glass_fill(0.5), 1.0, "clamped to opaque");
+        let under = toml::from_str::<Config>("[general]\nglass_opacity = -2.0").unwrap();
+        assert_eq!(under.general.glass_fill(0.5), 0.0, "clamped to all backdrop");
     }
 }

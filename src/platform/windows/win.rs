@@ -3,8 +3,9 @@
 //! `h()` turns one back into HWND.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -30,6 +31,26 @@ pub fn h(hwnd: Hwnd) -> HWND {
 
 pub fn own_pid() -> u32 {
     unsafe { GetCurrentProcessId() }
+}
+
+/// This process's workspace pill window (`bar.style = "pill"`), if it has one. The border asks
+/// on every move, so the handle is kept once found; a dead one is looked up again.
+pub(crate) fn pill_window() -> Option<HWND> {
+    static PILL: AtomicIsize = AtomicIsize::new(0);
+    let cached = PILL.load(Ordering::Relaxed);
+    if cached != 0 && unsafe { IsWindow(Some(h(cached))).as_bool() } {
+        return Some(h(cached));
+    }
+    let title = windows::core::HSTRING::from(crate::bar::PILL_TITLE);
+    let hwnd = unsafe { FindWindowW(None, &title) }.ok()?;
+    // Another app could own a window with that title: only this process's pill counts.
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != own_pid() {
+        return None;
+    }
+    PILL.store(hwnd.0 as isize, Ordering::Relaxed);
+    Some(hwnd)
 }
 
 pub fn is_window(hwnd: Hwnd) -> bool {
@@ -143,6 +164,18 @@ const IGNORED_CLASSES: &[&str] = &[
 
 const IGNORED_EXES: &[&str] = &["ShellExperienceHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "LockApp.exe"];
 
+/// The running lattice's image file name, e.g. "lattice.exe": its settings window runs under
+/// this name too. Empty when it can't be read, so it never matches an unknown (empty) exe.
+fn own_exe_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    })
+}
+
 /// Returns `Some` for real application windows: visible, top-level, uncloaked, unowned (or
 /// app-windowed), not a tool window, not shell UI, not ours.
 pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
@@ -177,9 +210,12 @@ pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
     if IGNORED_EXES.iter().any(|e| e.eq_ignore_ascii_case(&exe)) {
         return None;
     }
-    // lattice's own settings window runs as a second lattice.exe: it floats on top, untiled,
-    // and stays put across workspace switches.
-    if exe.eq_ignore_ascii_case("lattice.exe") {
+    // lattice's own settings window runs as a second lattice process: it floats on top, untiled,
+    // and stays put across workspace switches. Check both the installed name and this build's
+    // own name, so a dev build (lattice-2.exe) skips its own settings window too while still
+    // leaving an installed copy's alone.
+    let own = own_exe_name();
+    if exe.eq_ignore_ascii_case("lattice.exe") || (!own.is_empty() && exe.eq_ignore_ascii_case(own)) {
         return None;
     }
     Some(Candidate { exe, class, title, resizable: st.contains(WS_THICKFRAME) })
@@ -502,4 +538,89 @@ pub fn monitor_of(hwnd: Hwnd) -> isize {
 
 pub fn monitor_at(p: (i32, i32)) -> isize {
     unsafe { MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST).0 as isize }
+}
+
+/// Puts the system's Acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`) behind the window, in dark
+/// mode, with the frame extended over the whole window so it shows through the transparent
+/// pixels. Used for the bar when `[general] glass` is on. The undocumented
+/// `SetWindowCompositionAttribute` accent can't be used: on Rune's DirectComposition windows
+/// (`WS_EX_NOREDIRECTIONBITMAP`) it paints its tint and blurs nothing. Also takes `WS_SYSMENU`
+/// off, or DWM draws a close button on the extended frame.
+///
+/// DWM draws a system backdrop only while its window is active, and the bar never is
+/// (`WS_EX_NOACTIVATE`): left alone it shows a flat fallback colour. So a subclass tells the
+/// window it's active (`WM_NCACTIVATE`) whenever it shows, and keeps it that way.
+pub fn enable_acrylic(raw: rune::raw_window_handle::RawWindowHandle) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+
+    let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
+    let h = HWND(handle.hwnd.get() as *mut c_void);
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let next = style & !(WS_SYSMENU.0 as isize);
+        if next != style {
+            SetWindowLongPtrW(h, GWL_STYLE, next);
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
+        }
+    }
+    glass_backdrop(raw);
+    unsafe {
+        if !SetWindowSubclass(h, Some(always_active), 1, 0).as_bool() {
+            log::warn!("acrylic: couldn't keep the bar active; its backdrop may show flat");
+        }
+        if IsWindowVisible(h).as_bool() {
+            look_active(h);
+        }
+    }
+}
+
+/// The system's Acrylic backdrop behind a normal, activatable window (the settings window): dark
+/// mode, the frame extended over the whole window, and `DWMSBT_TRANSIENTWINDOW`. Like any
+/// Windows 11 system backdrop it shows flat while its window is inactive.
+pub fn glass_backdrop(raw: rune::raw_window_handle::RawWindowHandle) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+
+    let rune::raw_window_handle::RawWindowHandle::Win32(handle) = raw else { return };
+    let h = HWND(handle.hwnd.get() as *mut c_void);
+    unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
+        let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(h, &all);
+        let kind = DWMSBT_TRANSIENTWINDOW;
+        if DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const c_void, 4).is_err() {
+            log::warn!("acrylic: the system backdrop needs Windows 11 22H2 or later");
+        }
+    }
+}
+
+/// Square corners (it's an edge bar), and the window told it's active so DWM draws its backdrop.
+/// Done each time the window shows: neither sticks before then.
+fn look_active(h: HWND) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    let square = DWMWCP_DONOTROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &square as *const _ as *const c_void, 4);
+        let _ = PostMessageW(Some(h), WM_NCACTIVATE, WPARAM(1), LPARAM(0));
+    }
+}
+
+/// The bar's subclass (`enable_acrylic`): answers every `WM_NCACTIVATE` as "active", so DWM keeps
+/// drawing the backdrop, and re-applies `look_active` whenever the window shows (at startup,
+/// and after a fullscreen app hid the bar).
+unsafe extern "system" fn always_active(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    // SAFETY: WM_WINDOWPOSCHANGED's lParam points at a WINDOWPOS for the length of the call.
+    let shown = msg == WM_WINDOWPOSCHANGED && unsafe { &*(lp.0 as *const WINDOWPOS) }.flags.contains(SWP_SHOWWINDOW);
+    let wp = if msg == WM_NCACTIVATE { WPARAM(1) } else { wp };
+    let result = unsafe { DefSubclassProc(h, msg, wp, lp) };
+    if shown {
+        look_active(h);
+    }
+    result
 }

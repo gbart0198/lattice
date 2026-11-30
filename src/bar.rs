@@ -17,9 +17,12 @@ use crate::shared::{self, Anchor, BAR_GEN, BarModel};
 use crate::sysinfo::{Sampler, SysInfo};
 use crate::platform::win;
 
-const GLASS_BAR_ALPHA: f32 = 0.50;
+pub const GLASS_BAR_ALPHA: f32 = 0.50;
 const GLASS_PILL_ALPHA: f32 = 0.50;
 const GLASS_RIM_ALPHA: f32 = 0.14;
+/// Windows has no Rune system material, and acrylic's own tint is nearly clear, so the bar's
+/// translucent fill supplies the colour.
+pub const WIN_GLASS_BAR_ALPHA: f32 = 0.72;
 
 struct Theme {
     bg: Color,
@@ -28,6 +31,17 @@ struct Theme {
     accent: Color,
     occupied: Color,
     glass: bool,
+    /// `general.glass_opacity`: how opaque the background fill over the glass is; unset keeps
+    /// the built-in amount for each surface.
+    glass_opacity: Option<f32>,
+}
+
+impl Theme {
+    /// The alpha of the background fill over the glass: `glass_opacity` when set (kept within
+    /// 0.0..=1.0), else the surface's built-in `alpha`.
+    fn fill_alpha(&self, alpha: f32) -> f32 {
+        self.glass_opacity.map_or(alpha, |o| o.clamp(0.0, 1.0))
+    }
 }
 
 static CFG: OnceLock<config::Bar> = OnceLock::new();
@@ -387,18 +401,24 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
             .key("bar-frost")
             .w_full()
             .h_full()
-            .fill(t.bg.alpha(GLASS_BAR_ALPHA))
+            .fill(t.bg.alpha(t.fill_alpha(if cfg!(windows) { WIN_GLASS_BAR_ALPHA } else { GLASS_BAR_ALPHA })))
             .border_sides([0.0, 0.0, 1.0, 0.0], t.fg.alpha(GLASS_RIM_ALPHA))
             .child(bar_content);
-        col().key("bar-glass").w_full().h_full().system_material(SystemMaterial::Glass).fill(t.bg).child(frost)
+        // macOS: Rune's Liquid Glass material behind the frost. Windows has no glass material,
+        // so the window's acrylic blur shows through the frost's own translucent fill instead.
+        if cfg!(windows) {
+            frost
+        } else {
+            col().key("bar-glass").w_full().h_full().system_material(SystemMaterial::Glass).fill(t.bg).child(frost)
+        }
     } else {
         col().w_full().h_full().fill(t.bg).child(bar_content)
     }
 }
 
 /// Runs the bar on the calling thread until the bar quits.
-pub fn run(bar_cfg: config::Bar, glass: bool) {
-    let Some(spec) = window(bar_cfg, glass) else { return };
+pub fn run(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) {
+    let Some(spec) = window(bar_cfg, glass, glass_opacity) else { return };
     let windows: Vec<rune::AnyWindowSpec> = vec![spec];
     rune::run_windows(move |_displays| windows);
 }
@@ -410,18 +430,18 @@ const MAC_STATUS_LEVEL: isize = 25;
 /// NSWindowCollectionBehavior: CanJoinAllSpaces | Stationary | IgnoresCycle.
 const MAC_ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
 
-pub fn window(bar_cfg: config::Bar, glass: bool) -> Option<rune::AnyWindowSpec> {
+pub fn window(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> Option<rune::AnyWindowSpec> {
     if !bar_cfg.enabled {
         return None;
     }
     if bar_cfg.is_pill() {
-        return pill_spec(bar_cfg, glass);
+        return pill_spec(bar_cfg, glass, glass_opacity);
     }
-    bar_spec(bar_cfg, glass).map(|spec| spec.boxed())
+    bar_spec(bar_cfg, glass, glass_opacity).map(|spec| spec.boxed())
 }
 
 /// Sets the theme and config statics from the bar's config; returns its font families.
-fn init_statics(bar_cfg: config::Bar, glass: bool) -> (&'static str, &'static str) {
+fn init_statics(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
     let _ = THEME.set(Theme {
         // Keep `bg` opaque so focused workspace-pill text stays crisp.
@@ -430,16 +450,19 @@ fn init_statics(bar_cfg: config::Bar, glass: bool) -> (&'static str, &'static st
         muted: color(&bar_cfg.muted, color(&fallback.muted, Color::default())),
         accent: color(&bar_cfg.accent, color(&fallback.accent, Color::default())),
         occupied: color(&bar_cfg.occupied, color(&fallback.occupied, Color::default())),
-        glass: cfg!(target_os = "macos") && glass,
+        glass,
+        glass_opacity,
     });
     let families = font_families(&bar_cfg.font);
     let _ = CFG.set(bar_cfg);
     families
 }
 
-fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>> {
+fn bar_spec(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> Option<rune::WindowSpec<State>> {
     let height = bar_cfg.height;
-    let glass = cfg!(target_os = "macos") && glass;
+    // macOS draws Rune's glass material; Windows blurs the whole strip with acrylic. The pill
+    // gets neither on Windows (see `pill_spec`).
+    let glass = cfg!(any(target_os = "macos", windows)) && glass;
 
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
@@ -451,11 +474,11 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
         log::error!("no strip for the bar; bar disabled");
         return None;
     };
-    let families = init_statics(bar_cfg, glass);
+    let families = init_statics(bar_cfg, glass, glass_opacity);
     let _ = ORIGIN.set((strip.x, strip.y, primary.scale));
     log::info!("bar at ({}, {}) {}x{} (scale {})", strip.x, strip.y, strip.w, strip.h, primary.scale);
     if glass {
-        log::info!("bar surface: macOS glass");
+        log::info!("bar surface: glass ({})", if cfg!(windows) { "Windows acrylic" } else { "macOS glass" });
     }
 
     let options = WindowOptions {
@@ -481,6 +504,12 @@ fn bar_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::WindowSpec<State>
     // out of Cmd+` cycling.
     .macos_window(rune::MacWindowOptions::default().level(MAC_STATUS_LEVEL).collection_behavior(MAC_ON_EVERY_SPACE).shadow(false))
     .open_inactive()
+    .on_window(move |w| {
+        // Windows: acrylic blur behind the whole strip; the view's translucent fill tints it.
+        if cfg!(windows) && glass {
+            let _ = w.with_raw_handle(|h| win::enable_acrylic(h.as_raw()));
+        }
+    })
     // Closing the bar quits lattice, and Rune may end the process right after, or on
     // logoff/shutdown: put every window lattice hid back on screen first.
     .on_close(|_, tx| {
@@ -598,7 +627,7 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
             .radius(pill_r)
             .continuous_corners()
             .clip_rounded(pill_r)
-            .fill(t.bg.alpha(GLASS_PILL_ALPHA))
+            .fill(t.bg.alpha(t.fill_alpha(GLASS_PILL_ALPHA)))
             .border(1.0, t.fg.alpha(GLASS_RIM_ALPHA));
         for ws in &s.model.workspaces {
             if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
@@ -650,10 +679,12 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
     root.child(spaces)
 }
 
-fn pill_spec(bar_cfg: config::Bar, glass: bool) -> Option<rune::AnyWindowSpec> {
+fn pill_spec(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> Option<rune::AnyWindowSpec> {
     let height = bar_cfg.height;
     let (edge, align, margin) = (bar_cfg.edge(), bar_cfg.pill_align, bar_cfg.pill_margin);
-    let families = init_statics(bar_cfg, glass);
+    // The pill shape can't be blurred on Windows (DWM would tint the whole screen-wide strip),
+    // so it only gets glass on macOS.
+    let families = init_statics(bar_cfg, cfg!(target_os = "macos") && glass, glass_opacity);
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.primary).or(monitors.first()).cloned() else {
         log::error!("no monitors found; workspace pill disabled");

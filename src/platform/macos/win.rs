@@ -264,6 +264,18 @@ pub fn exe_path(id: WindowId) -> String {
     entry(id).and_then(|(_, pid)| apps::by_pid(pid)).map(|a| a.path).unwrap_or_default()
 }
 
+/// The running lattice's executable file name, e.g. "lattice": its settings window runs under
+/// this name too. Empty when it can't be read, so it never matches an unknown (empty) exe.
+fn own_exe_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    })
+}
+
 /// Returns `Some` for real app windows: standard windows (not dialogs, sheets, panels or
 /// palettes) of regular apps, not in native full screen, not lattice's own, not hidden.
 pub fn candidate(id: WindowId) -> Option<Candidate> {
@@ -279,8 +291,10 @@ pub fn candidate(id: WindowId) -> Option<Candidate> {
         return None;
     }
     let app = apps::by_pid(pid)?;
-    // lattice's settings window runs as a second lattice: it floats, untiled.
-    if !app.regular || app.exe == "lattice" || app_hidden(pid) {
+    // lattice's own settings window runs as a second lattice process: it floats, untiled.
+    // Match both the installed name and this build's own name, as on Windows.
+    let own = own_exe_name();
+    if !app.regular || app.exe == "lattice" || (!own.is_empty() && app.exe == own) || app_hidden(pid) {
         return None;
     }
     Some(Candidate { exe: app.exe, class, title: el.string("AXTitle").unwrap_or_default(), resizable: el.settable("AXSize") })
@@ -876,6 +890,12 @@ pub fn monitor_of(id: WindowId) -> isize {
 pub fn monitor_at(p: (i32, i32)) -> isize {
     screens::at(p)
 }
+
+/// Acrylic backdrop is Windows-only.
+pub fn enable_acrylic(_raw: rune::raw_window_handle::RawWindowHandle) {}
+
+/// Acrylic backdrop is Windows-only.
+pub fn glass_backdrop(_raw: rune::raw_window_handle::RawWindowHandle) {}
 
 #[cfg(test)]
 mod tests {

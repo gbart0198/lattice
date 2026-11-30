@@ -405,9 +405,10 @@ pub fn is_foreground(hwnd: isize) -> bool {
     unsafe { GetForegroundWindow().0 as isize == hwnd }
 }
 
-/// Windows 11 chrome for the borderless launcher: rounded corners and a hairline border in
-/// `border` (sRGB), drawn by DWM outside our pixels so they cost nothing to paint.
-pub fn style_window(hwnd: isize, border: [u8; 3]) {
+/// Windows 11 chrome for the borderless launcher: rounded corners, a hairline border in
+/// `border` (sRGB) and a drop shadow. With `glass`, also puts the system's Acrylic backdrop
+/// behind the window (dark, under the view's translucent fill).
+pub fn style_window(hwnd: isize, border: [u8; 3], glass: bool) {
     use windows::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
@@ -418,6 +419,45 @@ pub fn style_window(hwnd: isize, border: [u8; 3]) {
     unsafe {
         let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const c_void, 4);
         let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &colour as *const _ as *const c_void, 4);
+    }
+    if glass {
+        acrylic_backdrop(h);
+    }
+}
+
+/// The documented system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`, Acrylic) behind `hwnd`, in dark
+/// mode, with the frame extended over the whole window so it shows through the transparent
+/// pixels. The undocumented `SetWindowCompositionAttribute` accent can't be used: on Rune's
+/// DirectComposition windows (`WS_EX_NOREDIRECTIONBITMAP`) it paints its tint and blurs nothing.
+/// Also takes `WS_SYSMENU` off, or DWM draws a close button on the extended frame. Kept local
+/// to `launcher` so `launcher/` imports nothing from the rest of lattice (the bar has its own in
+/// `platform/windows/win.rs`).
+fn acrylic_backdrop(h: HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, WS_SYSMENU,
+    };
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let next = style & !(WS_SYSMENU.0 as isize);
+        if next != style {
+            SetWindowLongPtrW(h, GWL_STYLE, next);
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
+        }
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
+        let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(h, &all);
+        let kind = DWMSBT_TRANSIENTWINDOW;
+        if DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const c_void, 4).is_err() {
+            log::warn!("launcher acrylic: the system backdrop needs Windows 11 22H2 or later");
+        }
     }
 }
 
