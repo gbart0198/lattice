@@ -379,9 +379,10 @@ its edge. Tiling still keeps the whole edge clear, whatever the bar's width. The
 `pill_align` and `pill_margin` the same way, and `pill_gap` sets the space between the
 workspaces inside it.
 
-On macOS, `glass = true` under `[general]` (the default on macOS) gives the bar, workspace
-pill and launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26); set
-`glass = false` for the opaque look.
+On macOS, `glass = true` under `[general]` (the default there) gives the bar, workspace pill and
+launcher a translucent Liquid Glass backdrop (popover vibrancy before macOS 26). On Windows it's
+off by default: `glass = true` puts Acrylic blur behind the bar and the launcher (the pill stays
+opaque), which costs about 125–150 MB more memory. Set `glass = false` for the opaque look.
 
 ### Focus border
 

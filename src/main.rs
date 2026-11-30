@@ -147,7 +147,7 @@ fn launcher_options(cfg: &config::Config) -> launcher::Options {
         width: cfg.launcher.width,
         max_results: cfg.launcher.max_results,
         data_dir: config::config_dir(),
-        clean_env: vec![CPU_FIRST_ENV.to_string()],
+        clean_env: vec![CPU_FIRST_ENV.to_string(), WHOLE_FRAMES_ENV.to_string()],
         files: file_options(&cfg.launcher),
         windows: launcher::WindowSearch {
             prefix: cfg.launcher.window_prefix.trim().to_string(),
@@ -258,6 +258,23 @@ fn expand_env(s: &str) -> String {
 
 /// Rune's switch for drawing on the CPU (see `main`).
 pub const CPU_FIRST_ENV: &str = "RUNE_CPU_FIRST";
+/// Rune's switch to redraw whole GPU frames instead of partial damage (avoids ghosted text on
+/// transparent surfaces where `arm_damage`'s source-over clear has alpha 0).
+pub const WHOLE_FRAMES_ENV: &str = "RUNE_WHOLE_FRAMES";
+
+/// Sets `RUNE_WHOLE_FRAMES=1` on Windows when glass makes the bar or the launcher transparent,
+/// before spawning worker threads.
+fn set_whole_frames_if_glass(cfg: &config::Config, launcher: bool) {
+    if !cfg!(windows) || !cfg.general.use_glass() || std::env::var_os(WHOLE_FRAMES_ENV).is_some() {
+        return;
+    }
+    let bar_glass = cfg.bar.enabled && !cfg.bar.is_pill();
+    let launcher_glass = launcher && cfg.launcher.enabled;
+    if bar_glass || launcher_glass {
+        // SAFETY: called on the main thread before spawning any worker threads.
+        unsafe { std::env::set_var(WHOLE_FRAMES_ENV, "1") };
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -306,6 +323,7 @@ fn main() {
     }
     if has("--bar-preview") {
         let cfg = config::load();
+        set_whole_frames_if_glass(&cfg, false);
         bar_preview(cfg.bar, cfg.general.use_glass());
         return;
     }
@@ -321,7 +339,9 @@ fn main() {
         let num = |flag: &str, default: u64| {
             args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(default)
         };
-        let opts = launcher_options(&config::load());
+        let cfg = config::load();
+        set_whole_frames_if_glass(&cfg, true);
+        let opts = launcher_options(&cfg);
         let ms = std::time::Duration::from_millis;
         launcher::bench(opts, num("--cycles", 8) as usize, ms(num("--gap", 1000)), ms(num("--settle", 250)));
         return;
@@ -359,6 +379,7 @@ fn main() {
     // Bring back anything a killed or crashed previous run left hidden.
     shared::recover_hidden_from_last_run();
     let cfg = config::load();
+    set_whole_frames_if_glass(&cfg, true);
     log::info!("config: {}", config::config_path().display());
     let bar_cfg = cfg.bar.clone();
     let glass = cfg.general.use_glass();

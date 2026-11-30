@@ -110,15 +110,17 @@ pub struct General {
     pub mouse_follows_focus: bool,
     /// Look for a newer release on GitHub once a day (the installed copy only).
     pub check_for_updates: bool,
-    /// macOS only: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar,
-    /// workspace pill and launcher. Default: `true` on macOS, `false` on Windows.
+    /// macOS: Liquid Glass backdrop (popover vibrancy before macOS 26) for the bar, workspace
+    /// pill and launcher. Windows: Acrylic blur behind the bar and launcher (the pill stays
+    /// opaque). Default: `true` on macOS, `false` on Windows, where the blur costs GPU memory.
     pub glass: bool,
 }
 
 impl General {
-    /// Whether the macOS Liquid Glass backdrop is active for the bar, pill and launcher.
+    /// Whether the glass backdrop is active for the bar and launcher on this OS; the pill
+    /// never gets one on Windows.
     pub fn use_glass(&self) -> bool {
-        cfg!(target_os = "macos") && self.glass
+        (cfg!(target_os = "macos") || cfg!(windows)) && self.glass
     }
 }
 
@@ -1209,7 +1211,7 @@ mod tests {
 
         let on = toml::from_str::<Config>("[general]\nglass = true").unwrap();
         assert!(on.general.glass);
-        assert_eq!(on.general.use_glass(), cfg!(target_os = "macos"));
+        assert_eq!(on.general.use_glass(), cfg!(any(target_os = "macos", windows)));
 
         let off = toml::from_str::<Config>("[general]\nglass = false").unwrap();
         assert!(!off.general.glass);

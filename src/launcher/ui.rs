@@ -42,6 +42,9 @@ const ICON_CACHE: usize = 64;
 pub(super) const GLASS_RADIUS: f32 = 16.0;
 const GLASS_LAUNCHER_ALPHA: f32 = 0.58;
 const GLASS_RIM_ALPHA: f32 = 0.14;
+/// The launcher's background fill over Windows' Acrylic blur: its tint is nearly clear, so the
+/// fill supplies the colour.
+const WIN_GLASS_LAUNCHER_ALPHA: f32 = 0.78;
 
 static STYLE: OnceLock<(Style, usize, bool)> = OnceLock::new();
 
@@ -762,7 +765,11 @@ fn build(s: &State, _cx: &mut Cx<State>) -> El {
         .child(body)
         .child(hairline(t))
         .child(footer(s, t));
-    if glass() {
+    if glass() && cfg!(windows) {
+        // DWM already rounds the window's corners (8px) and the Acrylic covers the whole window,
+        // so the view neither clips, rounds nor borders anything.
+        content.fill(t.background.alpha(WIN_GLASS_LAUNCHER_ALPHA))
+    } else if glass() {
         let frosted = content
             .key("launcher-frost")
             .radius(GLASS_RADIUS)

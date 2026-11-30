@@ -2111,6 +2111,7 @@ pub fn background_command(program: &str) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     platform::process::no_console(&mut c);
     c.env_remove(crate::CPU_FIRST_ENV);
+    c.env_remove(crate::WHOLE_FRAMES_ENV);
     c
 }
 
@@ -2129,7 +2130,12 @@ fn open_settings() {
     platform::process::allow_set_foreground();
     match std::env::current_exe() {
         Ok(exe) => {
-            if let Err(e) = std::process::Command::new(exe).arg("--settings").env_remove(crate::CPU_FIRST_ENV).spawn() {
+            if let Err(e) = std::process::Command::new(exe)
+                .arg("--settings")
+                .env_remove(crate::CPU_FIRST_ENV)
+                .env_remove(crate::WHOLE_FRAMES_ENV)
+                .spawn()
+            {
                 log::error!("open settings: {e}");
             }
         }

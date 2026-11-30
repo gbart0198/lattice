@@ -444,7 +444,7 @@ fn save(s: &mut S) -> Result<String, String> {
     set(&mut doc, "general", "follow_activation", s.follow_activation);
     set(&mut doc, "general", "mouse_follows_focus", s.mouse_follows_focus);
     set(&mut doc, "general", "check_for_updates", s.check_updates);
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         set(&mut doc, "general", "glass", s.glass);
     }
 
@@ -682,17 +682,18 @@ fn general_tab(s: &S, p: &P) -> Vec<El> {
             toggle(p, "mouse-follow", "Mouse follows focus", None, s.mouse_follows_focus, |s| &mut s.mouse_follows_focus),
         ]),
     ];
-    if cfg!(target_os = "macos") {
-        sections.push(section(p, "display-sec", "Display", vec![
-            toggle(
-                p,
-                "display-glass",
-                "Liquid Glass",
-                Some("Translucent glass behind the bar, workspace pill and launcher (restart required)"),
-                s.glass,
-                |s| &mut s.glass,
-            ),
-        ]));
+    // macOS and Windows each have a glass surface behind the bar; the pill only gets one on
+    // macOS, where glass follows its shape.
+    if cfg!(any(target_os = "macos", windows)) {
+        let (label, hint) = if cfg!(windows) {
+            (
+                "Acrylic glass",
+                "Frosted, translucent bar and launcher; uses about 125-150 MB more memory (restart required)",
+            )
+        } else {
+            ("Liquid Glass", "Translucent glass behind the bar, workspace pill and launcher (restart required)")
+        };
+        sections.push(section(p, "display-sec", "Display", vec![toggle(p, "display-glass", label, Some(hint), s.glass, |s| &mut s.glass)]));
     }
     sections.push(section(p, "update-sec", "", vec![
         update_row(s, p),
@@ -901,7 +902,7 @@ fn bar_preview(s: &S, p: &P) -> El {
         stats = stats.child(stat("BAT", "80%"));
     }
     stats = stats.child(text("16:20").font(font(650.0)).color(fg));
-    let preview_glass = cfg!(target_os = "macos") && s.glass;
+    let preview_glass = cfg!(any(target_os = "macos", windows)) && s.glass;
     let mut bar = row()
         .w_full()
         .h(h)

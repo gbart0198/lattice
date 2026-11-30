@@ -540,7 +540,12 @@ pub fn start() {
     process::allow_set_foreground();
     match std::env::current_exe() {
         Ok(exe) => {
-            if let Err(e) = std::process::Command::new(exe).arg("--tour").env_remove(crate::CPU_FIRST_ENV).spawn() {
+            if let Err(e) = std::process::Command::new(exe)
+                .arg("--tour")
+                .env_remove(crate::CPU_FIRST_ENV)
+                .env_remove(crate::WHOLE_FRAMES_ENV)
+                .spawn()
+            {
                 log::error!("start tour: {e}");
             }
         }

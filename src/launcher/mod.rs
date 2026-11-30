@@ -70,7 +70,7 @@ pub struct Style {
 
 pub struct Options {
     pub style: Style,
-    /// macOS only: Liquid Glass backdrop behind the launcher.
+    /// Glass backdrop behind the launcher: Liquid Glass on macOS, Acrylic on Windows.
     pub glass: bool,
     /// Rune's (sans, mono) font family lists.
     pub families: (&'static str, &'static str),
@@ -225,9 +225,9 @@ static REVEALING: AtomicBool = AtomicBool::new(false);
 pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let (jobs, rx) = mpsc::channel();
     let height = ui::height(opts.max_results);
-    let glass = cfg!(target_os = "macos") && opts.glass;
+    let glass = cfg!(any(target_os = "macos", windows)) && opts.glass;
     if glass {
-        log::info!("launcher surface: macOS glass");
+        log::info!("launcher surface: glass");
     }
     ui::set_style(opts.style, opts.max_results, glass);
     let history = rank::History::load(opts.data_dir.join("launcher-history.tsv"));
@@ -257,13 +257,13 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         .init(move || ui::State::new(history, state_jobs, ui_files, ui_windows, ui_commands, ui_setups))
         .on_focus(ui::on_focus)
         .on_frame_drawn(|_| reveal())
-        .on_window(|w| {
+        .on_window(move |w| {
             let hwnd = w.with_raw_handle(|h| system::window_id(h.as_raw()));
             if let Ok(hwnd) = hwnd
                 && hwnd != 0
             {
                 HWND.store(hwnd, Ordering::SeqCst);
-                system::style_window(hwnd, srgb(ui::style().surface));
+                system::style_window(hwnd, srgb(ui::style().surface), glass);
             }
         });
     let handle = app.handle();
@@ -291,11 +291,12 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
         always_on_top: true,
         resizable: false,
         min_size: Some((0.0, 0.0)),
-        // Opaque on purpose by default on Windows: Rune paints opaque windows on the CPU, and
-        // a transparent one would start a GPU device (tens of MB) for a search box.
+        // Opaque by default: Rune paints opaque windows on the CPU (~26-40 MB). Glass makes it
+        // transparent and starts a GPU device (~125-150 MB extra) when opted in. DWM rounds the
+        // corners.
         ..Default::default()
     }
-    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(true))
+    .windows(WindowsWindowOptions::default().tool_window(true).undecorated_shadow(!glass))
     // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
     // it) to the front, so Escape hands the keys straight back.
     // Pop-up menu level: above the focus border (floating) and the bar (status).
