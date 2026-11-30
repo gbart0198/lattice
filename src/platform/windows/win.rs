@@ -3,6 +3,7 @@
 //! `h()` turns one back into HWND.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -30,6 +31,26 @@ pub fn h(hwnd: Hwnd) -> HWND {
 
 pub fn own_pid() -> u32 {
     unsafe { GetCurrentProcessId() }
+}
+
+/// This process's workspace pill window (`bar.style = "pill"`), if it has one. The border asks
+/// on every move, so the handle is kept once found; a dead one is looked up again.
+pub(crate) fn pill_window() -> Option<HWND> {
+    static PILL: AtomicIsize = AtomicIsize::new(0);
+    let cached = PILL.load(Ordering::Relaxed);
+    if cached != 0 && unsafe { IsWindow(Some(h(cached))).as_bool() } {
+        return Some(h(cached));
+    }
+    let title = windows::core::HSTRING::from(crate::bar::PILL_TITLE);
+    let hwnd = unsafe { FindWindowW(None, &title) }.ok()?;
+    // Another app could own a window with that title: only this process's pill counts.
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != own_pid() {
+        return None;
+    }
+    PILL.store(hwnd.0 as isize, Ordering::Relaxed);
+    Some(hwnd)
 }
 
 pub fn is_window(hwnd: Hwnd) -> bool {
@@ -143,6 +164,18 @@ const IGNORED_CLASSES: &[&str] = &[
 
 const IGNORED_EXES: &[&str] = &["ShellExperienceHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "LockApp.exe"];
 
+/// The running lattice's image file name, e.g. "lattice.exe": its settings window runs under
+/// this name too. Empty when it can't be read, so it never matches an unknown (empty) exe.
+fn own_exe_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    })
+}
+
 /// Returns `Some` for real application windows: visible, top-level, uncloaked, unowned (or
 /// app-windowed), not a tool window, not shell UI, not ours.
 pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
@@ -177,9 +210,12 @@ pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
     if IGNORED_EXES.iter().any(|e| e.eq_ignore_ascii_case(&exe)) {
         return None;
     }
-    // lattice's own settings window runs as a second lattice.exe: it floats on top, untiled,
-    // and stays put across workspace switches.
-    if exe.eq_ignore_ascii_case("lattice.exe") {
+    // lattice's own settings window runs as a second lattice process: it floats on top, untiled,
+    // and stays put across workspace switches. Check both the installed name and this build's
+    // own name, so a dev build (lattice-2.exe) skips its own settings window too while still
+    // leaving an installed copy's alone.
+    let own = own_exe_name();
+    if exe.eq_ignore_ascii_case("lattice.exe") || (!own.is_empty() && exe.eq_ignore_ascii_case(own)) {
         return None;
     }
     Some(Candidate { exe, class, title, resizable: st.contains(WS_THICKFRAME) })

@@ -22,6 +22,7 @@ use windows::core::w;
 use crate::border::{Geometry, strip_rects};
 use crate::config;
 use crate::layout::Rect;
+use crate::platform::win::pill_window;
 
 pub struct Border {
     cfg: config::Border,
@@ -110,7 +111,9 @@ impl Border {
             return;
         }
         let rects = strip_rects(outer.w, outer.h, g.thick);
-        let above = tour_overlay().unwrap_or(HWND_TOPMOST);
+        // Inserting after a window puts the strips right below it: the tour's overlay first,
+        // then the workspace pill, both of which stay over the border.
+        let above = tour_overlay().or_else(pill_window).unwrap_or(HWND_TOPMOST);
         let repaint = self.painted != Some(size);
         for (h, r) in self.strips.into_iter().zip(rects) {
             let pos = POINT { x: outer.x + r.x, y: outer.y + r.y };
@@ -124,7 +127,8 @@ impl Border {
                     continue;
                 }
                 // Size comes from the painted bitmap; this moves, raises and shows.
-                // Raised to the top, but kept under the product tour's overlay while it runs.
+                // Raised to the top, but kept under the product tour's overlay while it runs and
+                // under the workspace pill.
                 let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
                 let _ = SetWindowPos(h, Some(above), pos.x, pos.y, 0, 0, flags);
             }
@@ -194,8 +198,8 @@ impl Border {
 
 /// The product tour's overlay window (`lattice --tour`), while a tour is running. The strips
 /// raise themselves whenever they move; during a tour they go just under its overlay instead,
-/// so the glow never shows through its backdrop or card. (The overlay opens above them, so
-/// nothing else needs restacking.)
+/// and otherwise just under the workspace pill, so the glow never shows through its backdrop or
+/// card, or through the pill. (Both open above them, so nothing else needs restacking.)
 fn tour_overlay() -> Option<HWND> {
     if !crate::shared::tour_active() {
         return None;
