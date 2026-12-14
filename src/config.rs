@@ -439,6 +439,8 @@ pub fn default_index_exclude() -> Vec<String> {
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Rule {
     pub exe: Option<String>,
+    /// The executable's full path, or a folder it lives in.
+    pub path: Option<String>,
     pub class: Option<String>,
     pub title: Option<String>,
     #[serde(default)]
@@ -452,17 +454,98 @@ pub struct Rule {
 }
 
 impl Rule {
-    pub fn matches(&self, exe: &str, class: &str, title: &str) -> bool {
-        if self.exe.is_none() && self.class.is_none() && self.title.is_none() {
+    pub fn matches(&self, exe: &str, path: &str, class: &str, title: &str) -> bool {
+        if self.exe.is_none() && self.path.is_none() && self.class.is_none() && self.title.is_none() {
             return false;
         }
-        let eq = |want: &Option<String>, have: &str| want.as_ref().is_none_or(|w| w.eq_ignore_ascii_case(have));
-        let title_ok = self
-            .title
-            .as_ref()
-            .is_none_or(|t| title.to_lowercase().contains(&t.to_lowercase()));
-        eq(&self.exe, exe) && eq(&self.class, class) && title_ok
+        let field = |want: &Option<String>, have: &str| match want.as_deref() {
+            None => true,
+            Some(w) if has_wildcard(w) => glob_match(w, have, false),
+            Some(w) => w.eq_ignore_ascii_case(have),
+        };
+        let title_ok = match self.title.as_deref() {
+            None => true,
+            Some(t) if has_wildcard(t) => glob_match(t, title, false),
+            Some(t) => title.to_lowercase().contains(&t.to_lowercase()),
+        };
+        let path_ok = self.path.as_deref().is_none_or(|p| path_matches(p, path));
+        field(&self.exe, exe) && path_ok && field(&self.class, class) && title_ok
     }
+}
+
+fn has_wildcard(s: &str) -> bool {
+    s.contains(['*', '?'])
+}
+
+fn is_sep(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// Case-insensitive char comparison; with `sep`, `/` and `\` compare equal.
+fn char_eq(a: char, b: char, sep: bool) -> bool {
+    (sep && is_sep(a) && is_sep(b)) || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// Case-insensitive wildcard match: `*` is any run of characters (including none) and `?` is
+/// exactly one. Walks the strings by byte offset, with a saved star position for backtracking,
+/// so it doesn't allocate.
+fn glob_match(pattern: &str, text: &str, sep: bool) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    // Where the last `*` was: pattern offset after it, and the text offset it started at.
+    let mut star: Option<(usize, usize)> = None;
+    loop {
+        let pc = pattern[pi..].chars().next();
+        let tc = text[ti..].chars().next();
+        match (pc, tc) {
+            (Some('*'), _) => {
+                while pattern[pi..].starts_with('*') {
+                    pi += 1;
+                }
+                star = Some((pi, ti));
+            }
+            (Some('?'), Some(t)) => {
+                pi += 1;
+                ti += t.len_utf8();
+            }
+            (Some(p), Some(t)) if char_eq(p, t, sep) => {
+                pi += p.len_utf8();
+                ti += t.len_utf8();
+            }
+            (None, None) => return true,
+            _ => {
+                let Some((sp, st)) = star else { return false };
+                let Some(t) = text[st..].chars().next() else { return false };
+                let next = st + t.len_utf8();
+                star = Some((sp, next));
+                pi = sp;
+                ti = next;
+            }
+        }
+    }
+}
+
+/// A path rule: with wildcards, a whole-path glob (either slash). Without one, that exact
+/// executable or anything inside that folder (so a folder path needs no trailing wildcard).
+fn path_matches(pattern: &str, path: &str) -> bool {
+    if pattern.is_empty() || path.is_empty() {
+        return false;
+    }
+    if has_wildcard(pattern) {
+        return glob_match(pattern, path, true);
+    }
+    let prefix = pattern.trim_end_matches(['/', '\\']);
+    if prefix.is_empty() {
+        return false;
+    }
+    let mut rest = path;
+    for pc in prefix.chars() {
+        let Some(tc) = rest.chars().next() else { return false };
+        if !char_eq(pc, tc, true) {
+            return false;
+        }
+        rest = &rest[tc.len_utf8()..];
+    }
+    rest.is_empty() || rest.chars().next().is_some_and(is_sep)
 }
 
 /// `[[hook]]`: run a command line when an event happens. `on` is one event name, a list of
@@ -552,8 +635,8 @@ pub fn find_setup<'a>(setups: &'a [Setup], name: &str) -> Option<&'a Setup> {
 }
 
 /// The workspace (1-based, as written) the first matching rule with `workspace` pins a window to.
-pub fn rule_workspace(rules: &[Rule], exe: &str, class: &str, title: &str) -> Option<usize> {
-    rules.iter().filter(|r| r.workspace.is_some()).find(|r| r.matches(exe, class, title)).and_then(|r| r.workspace)
+pub fn rule_workspace(rules: &[Rule], exe: &str, path: &str, class: &str, title: &str) -> Option<usize> {
+    rules.iter().filter(|r| r.workspace.is_some()).find(|r| r.matches(exe, path, class, title)).and_then(|r| r.workspace)
 }
 
 fn default_keybinds() -> BTreeMap<String, String> {
@@ -1186,8 +1269,63 @@ mod tests {
     #[test]
     fn rules() {
         let r = Rule { exe: Some("calc.exe".into()), ..Default::default() };
-        assert!(r.matches("Calc.exe", "x", "y"));
-        assert!(!r.matches("notepad.exe", "x", "y"));
+        assert!(r.matches("Calc.exe", "", "x", "y"));
+        assert!(!r.matches("notepad.exe", "", "x", "y"));
+
+        // No matchers at all never matches, even with empty fields.
+        assert!(!Rule::default().matches("", "", "", ""));
+
+        // Wildcards: whole name for exe/class, whole title for a wildcard title.
+        let r = Rule { exe: Some("myapp-*.exe".into()), ..Default::default() };
+        assert!(r.matches("MyApp-dev.exe", "", "x", "y"));
+        assert!(r.matches("myapp-.exe", "", "x", "y"));
+        assert!(!r.matches("other-myapp-dev.exe", "", "x", "y"));
+        let r = Rule { title: Some("*- Preview".into()), ..Default::default() };
+        assert!(r.matches("a.exe", "", "x", "notes.md - Preview"));
+        assert!(!r.matches("a.exe", "", "x", "Preview - notes.md"));
+        // Without a wildcard, title stays a substring match.
+        let r = Rule { title: Some("Preview".into()), ..Default::default() };
+        assert!(r.matches("a.exe", "", "x", "notes.md - Preview"));
+        let r = Rule { class: Some("Chrome_WidgetWin_?".into()), ..Default::default() };
+        assert!(r.matches("a.exe", "", "chrome_widgetwin_1", "y"));
+        assert!(!r.matches("a.exe", "", "chrome_widgetwin_10", "y"));
+    }
+
+    #[test]
+    fn glob_matching() {
+        assert!(glob_match("", "", false));
+        assert!(glob_match("*", "", false));
+        assert!(glob_match("*", "anything at all", false));
+        assert!(glob_match("a*b*c", "aXXbYYc", false));
+        assert!(glob_match("A?C", "abc", false));
+        assert!(!glob_match("a?c", "ac", false));
+        assert!(glob_match("*- Preview", "notes.md - Preview", false));
+        assert!(!glob_match("*- Preview", "notes.md - Preview - 2", false));
+        assert!(glob_match("*a*a*", "baaa", false));
+        assert!(!glob_match("*a*a*b", "baaa", false));
+        // Unicode passes through by chars, not bytes.
+        assert!(glob_match("caf?", "CAFÉ", false));
+    }
+
+    #[test]
+    fn path_rules_match_exact_folder_and_wildcards() {
+        let folder = Rule { path: Some(r"C:\Users\me\dev".into()), ..Default::default() };
+        assert!(folder.matches("agent.exe", r"C:\Users\me\dev\agent.exe", "", ""));
+        assert!(folder.matches("agent.exe", r"c:/users/ME/DEV/build/agent.exe", "", ""));
+        assert!(folder.matches("agent.exe", r"C:\Users\me\dev", "", ""), "exact path");
+        assert!(!folder.matches("agent.exe", r"C:\Users\me\dev2\agent.exe", "", ""));
+        assert!(!folder.matches("agent.exe", "", "", ""), "unknown path never matches");
+
+        let glob = Rule { path: Some(r"*\target\debug\*".into()), ..Default::default() };
+        assert!(glob.matches("agent.exe", r"C:\Proj\target\debug\agent.exe", "", ""));
+        assert!(glob.matches("agent.exe", "C:/Proj/target/debug/agent.exe", "", ""));
+        assert!(!glob.matches("agent.exe", r"C:\Proj\target\release\agent.exe", "", ""));
+
+        // With exe, class and path set, all must match.
+        let both = Rule { exe: Some("agent.exe".into()), path: Some(r"C:\dev\*".into()), ..Default::default() };
+        assert!(both.matches("Agent.exe", r"C:\dev\a.exe", "", ""));
+        assert!(!both.matches("other.exe", r"C:\dev\a.exe", "", ""));
+        assert!(!both.matches("agent.exe", r"D:\dev\a.exe", "", ""));
     }
 
     #[test]
@@ -1208,9 +1346,9 @@ mod tests {
         )
         .unwrap()
         .rules;
-        assert_eq!(rule_workspace(&rules, "Discord.exe", "Chrome_WidgetWin_1", "#general - Discord"), Some(3));
-        assert_eq!(rule_workspace(&rules, "Discord.exe", "x", "Discord Updater"), Some(5));
-        assert_eq!(rule_workspace(&rules, "notepad.exe", "x", "y"), None);
+        assert_eq!(rule_workspace(&rules, "Discord.exe", "", "Chrome_WidgetWin_1", "#general - Discord"), Some(3));
+        assert_eq!(rule_workspace(&rules, "Discord.exe", "", "x", "Discord Updater"), Some(5));
+        assert_eq!(rule_workspace(&rules, "notepad.exe", "", "x", "y"), None);
     }
 
     #[test]

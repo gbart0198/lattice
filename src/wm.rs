@@ -67,6 +67,7 @@ struct Window {
     /// Nudge the window to redraw after showing it (rule `repaint = true`).
     repaint: bool,
     exe: String,
+    path: String,
     class: String,
     /// The bar's short name for it (`app_name`), kept so publishing doesn't rebuild it.
     name: Arc<str>,
@@ -434,7 +435,7 @@ impl Wm {
         let Some(c) = win::candidate(hwnd) else { return false };
         let mut floating = self.cfg.general.float_unresizable && !c.resizable;
         let mut repaint = false;
-        for r in self.cfg.rules.iter().filter(|r| r.matches(&c.exe, &c.class, &c.title)) {
+        for r in self.cfg.rules.iter().filter(|r| r.matches(&c.exe, &c.path, &c.class, &c.title)) {
             if r.ignore {
                 return false;
             }
@@ -455,7 +456,7 @@ impl Wm {
             }
             None => claim
                 .map(|(ws, _)| ws)
-                .or_else(|| config::rule_workspace(&self.cfg.rules, &c.exe, &c.class, &c.title).map(|n| self.ws_index(n)))
+                .or_else(|| config::rule_workspace(&self.cfg.rules, &c.exe, &c.path, &c.class, &c.title).map(|n| self.ws_index(n)))
                 .unwrap_or(self.active),
         };
         let mon = match claim {
@@ -470,7 +471,7 @@ impl Wm {
         let name = app_name(&c.exe, &c.title).into();
         let icon = crate::icon::for_window(hwnd);
         let away = win::on_other_desktop(hwnd);
-        self.windows.insert(hwnd, Window { ws, mon, floating, minimized, away, repaint, name, icon, exe: c.exe, class: c.class, title: c.title, focused_at: 0 });
+        self.windows.insert(hwnd, Window { ws, mon, floating, minimized, away, repaint, name, icon, exe: c.exe, path: c.path, class: c.class, title: c.title, focused_at: 0 });
 
         let w = &mut self.workspaces[ws];
         let pos = match (self.cfg.general.new_window, w.last_focus) {
@@ -497,7 +498,7 @@ impl Wm {
         true
     }
 
-    fn unmanage(&mut self, hwnd: WindowId) {
+    fn unmanage(&mut self, hwnd: WindowId, move_focus: bool) {
         let Some(w) = self.windows.remove(&hwnd) else { return };
         log::info!("unmanage {hwnd:#x} '{}'", w.title);
         self.anim.cancel(hwnd, false);
@@ -529,7 +530,7 @@ impl Wm {
         self.retile(w.ws);
         // Hand focus to a window on the same screen (Hyprland-like), not whatever Windows
         // picks from the z-order.
-        if was_focus && w.ws == self.active {
+        if was_focus && move_focus && w.ws == self.active {
             self.focus_monitor_window(w.mon);
         }
         self.publish();
@@ -1256,6 +1257,10 @@ impl Wm {
                 events::set_hooks(&self.cfg.hooks);
                 self.pending_events.push(events::Event::new(events::Kind::ConfigReloaded));
                 self.refresh_monitors();
+                self.release_ignored();
+                // Also adopt unmanaged windows: this picks a window back up when its ignore rule
+                // is removed or narrowed (same as `Command::Retile`).
+                self.adopt_existing();
                 self.apply_changed_assignments(&old_rules);
                 self.retile(self.active);
                 self.publish();
@@ -1330,6 +1335,21 @@ impl Wm {
         list.into_iter().map(|(_, e)| e).collect()
     }
 
+    /// After a reload, lets go of managed windows an ignore rule now matches. `unmanage` puts
+    /// a hidden one back on screen and retiles its workspace, without moving focus away.
+    fn release_ignored(&mut self) {
+        let hits: Vec<(WindowId, String)> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| self.cfg.rules.iter().any(|r| r.ignore && r.matches(&w.exe, &w.path, &w.class, &w.title)))
+            .map(|(h, w)| (*h, w.title.clone()))
+            .collect();
+        for (h, title) in hits {
+            log::info!("releasing {h:#x} '{title}' (ignored by a rule)");
+            self.unmanage(h, false);
+        }
+    }
+
     /// After a reload, moves open windows whose app->workspace rule changed (added, or pointed
     /// elsewhere) to their new workspace. Windows whose rule didn't change stay put, so a window
     /// you moved by hand isn't yanked back on every reload.
@@ -1339,8 +1359,9 @@ impl Wm {
             .windows
             .iter()
             .filter_map(|(h, w)| {
-                let new = config::rule_workspace(rules, &w.exe, &w.class, &w.title)?;
-                (config::rule_workspace(old_rules, &w.exe, &w.class, &w.title) != Some(new)).then_some((*h, new))
+                let new = config::rule_workspace(rules, &w.exe, &w.path, &w.class, &w.title)?;
+                let old = config::rule_workspace(old_rules, &w.exe, &w.path, &w.class, &w.title);
+                (old != Some(new)).then_some((*h, new))
             })
             .collect();
         let focused = self.focused_window();
@@ -1729,7 +1750,7 @@ impl Wm {
     fn cleanup(&mut self) {
         let dead: Vec<WindowId> = self.windows.keys().copied().filter(|h| !win::is_window(*h)).collect();
         for h in dead {
-            self.unmanage(h);
+            self.unmanage(h, true);
         }
     }
 
@@ -1781,16 +1802,16 @@ impl Wm {
                     && !win::is_visible(h)
                 {
                     // The app hid itself (closed to tray, etc.).
-                    self.unmanage(h);
+                    self.unmanage(h, true);
                 }
             }
             Event::Cloaked(h) => {
                 // Cloaked windows live on another Windows virtual desktop, or are suspended UWP apps.
                 if self.windows.contains_key(&h) && win::is_cloaked(h) {
-                    self.unmanage(h);
+                    self.unmanage(h, true);
                 }
             }
-            Event::Destroy(h) => self.unmanage(h),
+            Event::Destroy(h) => self.unmanage(h, true),
             Event::Foreground(h) => {
                 if let Some(w) = self.windows.get(&h) {
                     if w.ws == self.active {

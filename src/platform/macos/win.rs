@@ -297,7 +297,7 @@ pub fn candidate(id: WindowId) -> Option<Candidate> {
     if !app.regular || app.exe == "lattice" || (!own.is_empty() && app.exe == own) || app_hidden(pid) {
         return None;
     }
-    Some(Candidate { exe: app.exe, class, title: el.string("AXTitle").unwrap_or_default(), resizable: el.settable("AXSize") })
+    Some(Candidate { exe: app.exe, path: app.path, class, title: el.string("AXTitle").unwrap_or_default(), resizable: el.settable("AXSize") })
 }
 
 /// Every window of every regular app, on the current Space.

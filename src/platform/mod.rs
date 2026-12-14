@@ -29,6 +29,8 @@ pub type WindowId = isize;
 /// Facts about a window that decide whether (and how) lattice manages it.
 pub struct Candidate {
     pub exe: String,
+    /// The executable's full path; empty when it can't be read.
+    pub path: String,
     pub class: String,
     pub title: String,
     pub resizable: bool,

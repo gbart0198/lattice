@@ -52,15 +52,36 @@ struct Assign {
     /// Which of the config's assignment rules (see `assignment`) this row was loaded from;
     /// `None` for rows added here.
     origin: Option<usize>,
-    exe: TextEdit,
+    /// File name/pattern (written as `exe`) or path/path pattern (written as `path`).
+    program: TextEdit,
     title: TextEdit,
     /// 1-based.
     ws: usize,
 }
 
+/// An ignored-app rule on the Apps tab.
+struct Ignore {
+    id: u64,
+    /// Which of the config's ignore rules (see `ignore_rule`) this row was loaded from;
+    /// `None` for rows added here.
+    origin: Option<usize>,
+    program: TextEdit,
+    title: TextEdit,
+}
+
+fn blank_row(program: &TextEdit, title: &TextEdit) -> bool {
+    program.text.trim().is_empty() && title.text.trim().is_empty()
+}
+
 impl Assign {
     fn blank(&self) -> bool {
-        self.exe.text.trim().is_empty() && self.title.text.trim().is_empty()
+        blank_row(&self.program, &self.title)
+    }
+}
+
+impl Ignore {
+    fn blank(&self) -> bool {
+        blank_row(&self.program, &self.title)
     }
 }
 
@@ -81,10 +102,12 @@ struct S {
     // [animations]
     anim_enabled: bool,
     anim_style: usize,
-    /// Rules the Apps tab doesn't edit (float, ignore, ...).
+    /// Rules neither Apps section edits (float, class, repaint, ...).
     other_rules: usize,
     // [[rules]] that only pin an app to a workspace
     apps: Vec<Assign>,
+    // [[rules]] that only ignore an app (ignore = true, plus exe/path/title)
+    ignores: Vec<Ignore>,
     // [bar]
     bar_enabled: bool,
     /// Index into `STYLES`: "bar" or "pill".
@@ -181,23 +204,34 @@ fn init() -> S {
     } else {
         binds = cfg.keybinds.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     }
-    let apps: Vec<Assign> = doc
-        .as_ref()
-        .and_then(|d| d.get("rules"))
-        .and_then(|r| r.as_array_of_tables())
+    let rules = doc.as_ref().and_then(|d| d.get("rules")).and_then(|r| r.as_array_of_tables());
+    let nb = binds.len();
+    let apps: Vec<Assign> = rules
         .map(|a| a.iter().filter_map(assignment).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .enumerate()
-        .map(|(i, (exe, title, ws))| Assign {
-            id: (binds.len() + i) as u64,
+        .map(|(i, (program, title, ws))| Assign {
+            id: (nb + i) as u64,
             origin: Some(i),
-            exe: TextEdit::new(exe),
+            program: TextEdit::new(program),
             title: TextEdit::new(title),
             ws,
         })
         .collect();
-    let n = (binds.len() + apps.len()) as u64;
+    let ignores: Vec<Ignore> = rules
+        .map(|a| a.iter().filter_map(ignore_rule).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (program, title))| Ignore {
+            id: (nb + apps.len() + i) as u64,
+            origin: Some(i),
+            program: TextEdit::new(program),
+            title: TextEdit::new(title),
+        })
+        .collect();
+    let n = (nb + apps.len() + ignores.len()) as u64;
     // The glass slider shows the config's value, or the bar's built-in amount for this OS.
     let bar_glass = if cfg!(windows) { crate::bar::WIN_GLASS_BAR_ALPHA } else { crate::bar::GLASS_BAR_ALPHA };
     let mut s = S {
@@ -215,8 +249,9 @@ fn init() -> S {
         check_updates: g.check_for_updates,
         anim_enabled: cfg.animations.enabled,
         anim_style: if cfg.animations.style == config::AnimStyle::Fast { 1 } else { 0 },
-        other_rules: cfg.rules.len().saturating_sub(apps.len()),
+        other_rules: cfg.rules.len().saturating_sub(apps.len() + ignores.len()),
         apps,
+        ignores,
         bar_enabled: b.enabled,
         bar_style: idx(&STYLES, &b.style),
         bar_height: b.height,
@@ -302,37 +337,79 @@ fn bind_errors(b: &Bind) -> Option<String> {
     config::parse_command(cmd).err()
 }
 
-/// The app->workspace rules the Apps tab owns: `workspace` plus `exe` and/or `title`, and
-/// nothing else. Rules with other keys (a floating app pinned to a workspace, a class match)
-/// are left to the config file, untouched. Returns (exe, title, workspace).
-fn assignment(t: &toml_edit::Table) -> Option<(String, String, usize)> {
-    if t.iter().any(|(k, _)| !matches!(k, "exe" | "title" | "workspace")) {
-        return None;
-    }
-    let ws = t.get("workspace")?.as_integer().filter(|n| *n >= 1)? as usize;
+/// A rule's Program and Window title fields: `exe` or `path` (mutually exclusive), and
+/// `title`. None when a value isn't a string or both `exe` and `path` are set.
+fn program_title(t: &toml_edit::Table) -> Option<(String, String)> {
     let field = |k: &str| match t.get(k) {
         None => Some(String::new()),
         Some(v) => v.as_str().map(str::to_string),
     };
-    let (exe, title) = (field("exe")?, field("title")?);
-    (!exe.is_empty() || !title.is_empty()).then_some((exe, title, ws))
+    let (exe, path, title) = (field("exe")?, field("path")?, field("title")?);
+    if !exe.is_empty() && !path.is_empty() {
+        return None;
+    }
+    Some((if exe.is_empty() { path } else { exe }, title))
 }
 
-/// An exe matcher that can never match: a path, or a name without ".exe".
+/// The app->workspace rules the Apps tab owns: `workspace` plus `exe` or `path` and/or
+/// `title`, and nothing else. Rules with other keys (a floating app pinned to a workspace, a
+/// class match) are left to the config file, untouched. Returns (program, title, workspace).
+fn assignment(t: &toml_edit::Table) -> Option<(String, String, usize)> {
+    if t.iter().any(|(k, _)| !matches!(k, "exe" | "path" | "title" | "workspace")) {
+        return None;
+    }
+    let ws = t.get("workspace")?.as_integer().filter(|n| *n >= 1)? as usize;
+    let (program, title) = program_title(t)?;
+    (!program.is_empty() || !title.is_empty()).then_some((program, title, ws))
+}
+
+/// The ignore rules the Apps tab owns: `ignore = true` plus `exe` or `path` and/or
+/// `title`, and nothing else. Returns (program, title).
+fn ignore_rule(t: &toml_edit::Table) -> Option<(String, String)> {
+    if t.iter().any(|(k, _)| !matches!(k, "exe" | "path" | "title" | "ignore")) {
+        return None;
+    }
+    if t.get("ignore")?.as_bool() != Some(true) {
+        return None;
+    }
+    let (program, title) = program_title(t)?;
+    (!program.is_empty() || !title.is_empty()).then_some((program, title))
+}
+
+/// Whether a Program field holds a path (written as `path`) rather than a file name (`exe`).
+fn is_path_program(program: &str) -> bool {
+    program.contains(['\\', '/'])
+}
+
+/// A Program field that can never match: a plain name without ".exe" on Windows. Paths and
+/// wildcard patterns are fine as they are.
 fn bad_exe(exe: &str) -> bool {
     let exe = exe.trim();
-    !exe.is_empty() && (exe.contains(['\\', '/']) || !exe.to_ascii_lowercase().ends_with(".exe"))
+    if exe.is_empty() || is_path_program(exe) || exe.contains(['*', '?']) {
+        return false;
+    }
+    cfg!(windows) && !exe.to_ascii_lowercase().ends_with(".exe")
 }
 
 fn assign_error(a: &Assign, workspaces: usize) -> Option<String> {
     if a.blank() {
         return None; // blank rows are dropped on save
     }
-    if bad_exe(&a.exe.text) {
-        return Some("use the program's file name, like Discord.exe".into());
+    if bad_exe(&a.program.text) {
+        return Some("use the program's file name or a path, like Discord.exe or C:\\Apps\\*".into());
     }
     if !(1..=workspaces).contains(&a.ws) {
         return Some(format!("there are only {workspaces} workspaces"));
+    }
+    None
+}
+
+fn ignore_error(i: &Ignore) -> Option<String> {
+    if i.blank() {
+        return None; // blank rows are dropped on save
+    }
+    if bad_exe(&i.program.text) {
+        return Some("use the program's file name, a pattern like myapp-*.exe, or a path like C:\\Apps\\*".into());
     }
     None
 }
@@ -341,9 +418,25 @@ fn assign_error(a: &Assign, workspaces: usize) -> Option<String> {
 /// comments stay), rules whose row was removed go, new rows are appended. Every other rule is
 /// left exactly as it was.
 fn write_assignments(doc: &mut DocumentMut, apps: &[Assign]) -> Result<(), String> {
-    let apps: Vec<&Assign> = apps.iter().filter(|a| !a.blank()).collect();
+    write_owned(doc, apps, |t| assignment(t).is_some(), |a| a.blank(), |a| a.origin, fill_rule)
+}
+
+/// `write_assignments` for the Ignored apps rows.
+fn write_ignores(doc: &mut DocumentMut, ignores: &[Ignore]) -> Result<(), String> {
+    write_owned(doc, ignores, |t| ignore_rule(t).is_some(), |i| i.blank(), |i| i.origin, fill_ignore)
+}
+
+fn write_owned<T>(
+    doc: &mut DocumentMut,
+    rows: &[T],
+    owned: impl Fn(&toml_edit::Table) -> bool,
+    blank: impl Fn(&T) -> bool,
+    origin: impl Fn(&T) -> Option<usize>,
+    fill: impl Fn(&mut toml_edit::Table, &T),
+) -> Result<(), String> {
+    let live: Vec<&T> = rows.iter().filter(|r| !blank(*r)).collect();
     if doc.get("rules").is_none() {
-        if apps.is_empty() {
+        if live.is_empty() {
             return Ok(());
         }
         doc["rules"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
@@ -351,11 +444,11 @@ fn write_assignments(doc: &mut DocumentMut, apps: &[Assign]) -> Result<(), Strin
     let arr = doc["rules"]
         .as_array_of_tables_mut()
         .ok_or("Write the rules in config.toml as [[rules]] tables to edit apps here")?;
-    let owned: Vec<usize> = arr.iter().enumerate().filter(|(_, t)| assignment(t).is_some()).map(|(i, _)| i).collect();
+    let owned: Vec<usize> = arr.iter().enumerate().filter(|(_, t)| owned(t)).map(|(i, _)| i).collect();
     let mut gone = Vec::new();
     for (k, &i) in owned.iter().enumerate() {
-        match apps.iter().find(|a| a.origin == Some(k)) {
-            Some(a) => fill_rule(arr.get_mut(i).expect("owned rule"), a),
+        match live.iter().copied().find(|r| origin(r) == Some(k)) {
+            Some(r) => fill(arr.get_mut(i).expect("owned rule"), r),
             None => gone.push(i),
         }
     }
@@ -369,9 +462,9 @@ fn write_assignments(doc: &mut DocumentMut, apps: &[Assign]) -> Result<(), Strin
         }
         arr.remove(i);
     }
-    for a in apps.iter().filter(|a| a.origin.is_none_or(|k| k >= owned.len())) {
+    for r in live.iter().copied().filter(|r| origin(r).is_none_or(|k| k >= owned.len())) {
         let mut t = toml_edit::Table::new();
-        fill_rule(&mut t, a);
+        fill(&mut t, r);
         arr.push(t);
     }
     if arr.is_empty() {
@@ -380,15 +473,39 @@ fn write_assignments(doc: &mut DocumentMut, apps: &[Assign]) -> Result<(), Strin
     Ok(())
 }
 
-fn fill_rule(t: &mut toml_edit::Table, a: &Assign) {
-    for (key, v) in [("exe", a.exe.text.trim()), ("title", a.title.text.trim())] {
-        if v.is_empty() {
-            t.remove(key);
-        } else {
-            put(t, key, v);
-        }
+/// Writes a Program into a rule table: a path/path pattern as `path`, anything else as `exe`.
+fn fill_program(t: &mut toml_edit::Table, program: &str) {
+    let program = program.trim();
+    if program.is_empty() {
+        t.remove("exe");
+        t.remove("path");
+    } else if is_path_program(program) {
+        t.remove("exe");
+        put(t, "path", program);
+    } else {
+        t.remove("path");
+        put(t, "exe", program);
     }
+}
+
+fn fill_row(t: &mut toml_edit::Table, program: &TextEdit, title: &TextEdit) {
+    fill_program(t, &program.text);
+    let title = title.text.trim();
+    if title.is_empty() {
+        t.remove("title");
+    } else {
+        put(t, "title", title);
+    }
+}
+
+fn fill_rule(t: &mut toml_edit::Table, a: &Assign) {
+    fill_row(t, &a.program, &a.title);
     put(t, "workspace", a.ws as i64);
+}
+
+fn fill_ignore(t: &mut toml_edit::Table, i: &Ignore) {
+    fill_row(t, &i.program, &i.title);
+    put(t, "ignore", true);
 }
 
 /// Sets `key`, keeping the old value's trailing comment.
@@ -439,12 +556,22 @@ fn save(s: &mut S) -> Result<String, String> {
     let workspaces = s.workspaces.round() as usize;
     let mut apps = std::collections::HashSet::new();
     for a in &s.apps {
-        let name = if a.exe.text.trim().is_empty() { a.title.text.trim() } else { a.exe.text.trim() };
+        let name = if a.program.text.trim().is_empty() { a.title.text.trim() } else { a.program.text.trim() };
         if let Some(e) = assign_error(a, workspaces) {
             return Err(format!("App \"{name}\": {e}"));
         }
-        if !a.blank() && !apps.insert((a.exe.text.trim().to_ascii_lowercase(), a.title.text.trim().to_lowercase())) {
+        if !a.blank() && !apps.insert((a.program.text.trim().to_ascii_lowercase(), a.title.text.trim().to_lowercase())) {
             return Err(format!("\"{name}\" is listed twice"));
+        }
+    }
+    let mut ignores = std::collections::HashSet::new();
+    for ig in &s.ignores {
+        let name = if ig.program.text.trim().is_empty() { ig.title.text.trim() } else { ig.program.text.trim() };
+        if let Some(e) = ignore_error(ig) {
+            return Err(format!("Ignored app \"{name}\": {e}"));
+        }
+        if !ig.blank() && !ignores.insert((ig.program.text.trim().to_ascii_lowercase(), ig.title.text.trim().to_lowercase())) {
+            return Err(format!("Ignored app \"{name}\" is listed twice"));
         }
     }
     let path = config::config_path();
@@ -519,6 +646,7 @@ fn save(s: &mut S) -> Result<String, String> {
     }
 
     write_assignments(&mut doc, &s.apps)?;
+    write_ignores(&mut doc, &s.ignores)?;
     setups::validate(s)?;
     setups::write(&mut doc, &s.ed);
 
@@ -1045,12 +1173,13 @@ fn apps_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
     let workspaces = s.workspaces.round() as usize;
     let others = match s.other_rules {
         0 => String::new(),
-        1 => "Your 1 other window rule (float, ignore and the like) is in config.toml.".into(),
-        n => format!("Your {n} other window rules (float, ignore and the like) are in config.toml."),
+        1 => "Your 1 other window rule (float, class matches and the like) is in config.toml.".into(),
+        n => format!("Your {n} other window rules (float, class matches and the like) are in config.toml."),
     };
     let mut lines = vec![
         "Sends an app's windows to a workspace when they open. Saving moves the ones already open.",
-        "Program is the file name, like Discord.exe (lattice --list shows them). Add title text to match only some of its windows.",
+        "Program is the file name, like Discord.exe (lattice --list shows them), a wildcard pattern like myapp-*.exe, or a path or path pattern with \\ or /, like C:\\Apps\\*. Window title narrows the match to some of its windows.",
+        "Wildcards are case-insensitive: * is any run of characters and ? is one. Window title is text anywhere in the title; with a wildcard it must match the whole title (so *- Preview means ends with).",
     ];
     if !others.is_empty() {
         lines.push(&others);
@@ -1059,12 +1188,12 @@ fn apps_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
     let mut rows = vec![captions(p, &[("Program", Some(200.0)), ("Window title", None), ("Workspace", Some(92.0))], info)];
     for (i, a) in s.apps.iter().enumerate() {
         let err = assign_error(a, workspaces);
-        let exe = TextInput::new(&a.exe)
+        let program = TextInput::new(&a.program)
             .label("Program")
             .placeholder("Discord.exe")
             .width(Some(200.0))
-            .invalid(bad_exe(&a.exe.text))
-            .on_edit(move |s: &mut S| &mut s.apps[i].exe)
+            .invalid(bad_exe(&a.program.text))
+            .on_edit(move |s: &mut S| &mut s.apps[i].program)
             .build(&k);
         let title = TextInput::new(&a.title)
             .label("Window title")
@@ -1096,7 +1225,7 @@ fn apps_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
             }
         });
         let mut line = col().key(format!("app-{}", a.id)).px(space::S3).py(space::S1).gap(2.0).child(
-            row().gap(space::S2).center_y().child(exe).child(title.grow(1.0).shrink()).child(ws).child(remove),
+            row().gap(space::S2).center_y().child(program).child(title.grow(1.0).shrink()).child(ws).child(remove),
         );
         if let Some(e) = err {
             line = line.child(error_line(e));
@@ -1105,11 +1234,55 @@ fn apps_tab(s: &S, p: &P, overlays: &mut Vec<El>) -> Vec<El> {
     }
     let add = Button::new("Add app").on_press(|s: &mut S| {
         let ws = (s.workspaces.round() as usize).clamp(1, 2);
-        s.apps.push(Assign { id: s.next_id, origin: None, exe: TextEdit::new(""), title: TextEdit::new(""), ws });
+        s.apps.push(Assign { id: s.next_id, origin: None, program: TextEdit::new(""), title: TextEdit::new(""), ws });
         s.next_id += 1;
     });
     rows.push(row().key("add").px(space::S3).py(space::S2).child(add.build(&k)));
-    vec![section(p, "apps-sec", "", rows)]
+
+    let ignore_lines = vec![
+        "Windows an ignore rule matches are never tiled, moved or hidden by lattice.",
+        "Program is the file name (MyApp.exe), a wildcard pattern like *dev* or myapp-*.exe, or a path or path pattern with \\ or /, like C:\\Users\\me\\dev\\* to ignore everything built under that folder.",
+        "Wildcards are case-insensitive: * is any run of characters and ? is one. Window title is text anywhere in the title; with a wildcard it must match the whole title.",
+    ];
+    let ignore_info = help(s, p, "ignored-help", "Ignored apps", &ignore_lines, Placement::BottomEnd, overlays);
+    let mut ignore_rows = vec![captions(p, &[("Program", Some(200.0)), ("Window title", None)], ignore_info)];
+    for (i, ig) in s.ignores.iter().enumerate() {
+        let err = ignore_error(ig);
+        let program = TextInput::new(&ig.program)
+            .label("Program")
+            .placeholder("MyApp.exe")
+            .width(Some(200.0))
+            .invalid(bad_exe(&ig.program.text))
+            .on_edit(move |s: &mut S| &mut s.ignores[i].program)
+            .build(&k);
+        let title = TextInput::new(&ig.title)
+            .label("Window title")
+            .placeholder("Any")
+            .width(None)
+            .on_edit(move |s: &mut S| &mut s.ignores[i].title)
+            .build(&k);
+        let remove = remove_button(p, "Remove ignored app", move |s: &mut S| {
+            if i < s.ignores.len() {
+                s.ignores.remove(i);
+            }
+        });
+        let mut line = col().key(format!("ignored-{}", ig.id)).px(space::S3).py(space::S1).gap(2.0).child(
+            row().gap(space::S2).center_y().child(program).child(title.grow(1.0).shrink()).child(remove),
+        );
+        if let Some(e) = err {
+            line = line.child(error_line(e));
+        }
+        ignore_rows.push(line);
+    }
+    let add_ignored = Button::new("Ignore an app").on_press(|s: &mut S| {
+        s.ignores.push(Ignore { id: s.next_id, origin: None, program: TextEdit::new(""), title: TextEdit::new("") });
+        s.next_id += 1;
+    });
+    ignore_rows.push(row().key("add-ignored").px(space::S3).py(space::S2).child(add_ignored.build(&k)));
+    vec![
+        section(p, "apps-sec", "", rows),
+        section(p, "ignored-sec", "Ignored apps", ignore_rows),
+    ]
 }
 
 const DEFAULT_FONT_ID: &str = "__default__";
@@ -1288,7 +1461,8 @@ pub fn run() {
         scenes: &[
             ("apps", |s: &mut S| {
                 s.tab = 1;
-                s.apps.push(Assign { id: 9000, origin: None, exe: TextEdit::new("Discord.exe"), title: TextEdit::new(""), ws: 3 });
+                s.apps.push(Assign { id: 9000, origin: None, program: TextEdit::new("Discord.exe"), title: TextEdit::new(""), ws: 3 });
+                s.ignores.push(Ignore { id: 9001, origin: None, program: TextEdit::new(r"C:\Users\me\dev\*"), title: TextEdit::new("") });
             }),
             ("setups", |s: &mut S| {
                 s.tab = 2;
@@ -1465,8 +1639,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn app(origin: Option<usize>, exe: &str, ws: usize) -> Assign {
-        Assign { id: 0, origin, exe: TextEdit::new(exe), title: TextEdit::new(""), ws }
+    fn app(origin: Option<usize>, program: &str, ws: usize) -> Assign {
+        Assign { id: 0, origin, program: TextEdit::new(program), title: TextEdit::new(""), ws }
+    }
+
+    fn ignore(origin: Option<usize>, program: &str, title: &str) -> Ignore {
+        Ignore { id: 0, origin, program: TextEdit::new(program), title: TextEdit::new(title) }
     }
 
     const RULES: &str = r#"
@@ -1489,6 +1667,32 @@ float = true
 exe = "Foobar.exe"
 workspace = 5
 
+[[rules]]
+exe = "Notepad.exe"   # ignore notes
+ignore = true
+
+[[rules]]
+path = "C:\\Users\\me\\dev\\*"
+ignore = true
+
+[[rules]]
+title = "Scratch"
+ignore = true
+
+[[rules]]
+exe = "Both.exe"
+path = "C:\\x\\Both.exe"
+ignore = true
+
+[[rules]]
+exe = "Bar.exe"
+ignore = false
+
+[[rules]]
+exe = "Floaty.exe"
+ignore = true
+float = true
+
 [keybinds]
 "super+q" = "close"
 "#;
@@ -1500,9 +1704,38 @@ workspace = 5
         assert_eq!(found, vec![("Discord.exe".into(), String::new(), 3), ("Foobar.exe".into(), String::new(), 5)]);
         let t: DocumentMut = "title = \"Teams\"\nworkspace = 2".parse().unwrap();
         assert_eq!(assignment(t.as_table()), Some((String::new(), "Teams".into(), 2)));
-        for bad in ["exe = \"a.exe\"", "exe = \"a.exe\"\nworkspace = 0", "workspace = 2", "class = \"x\"\nworkspace = 2"] {
+        let t: DocumentMut = "path = \"C:\\\\Tools\\\\*\"\nworkspace = 2".parse().unwrap();
+        assert_eq!(assignment(t.as_table()), Some((r"C:\Tools\*".into(), String::new(), 2)));
+        for bad in [
+            "exe = \"a.exe\"",
+            "exe = \"a.exe\"\nworkspace = 0",
+            "workspace = 2",
+            "class = \"x\"\nworkspace = 2",
+            "exe = \"a.exe\"\npath = \"C:/a.exe\"\nworkspace = 2",
+        ] {
             let t: DocumentMut = bad.parse().unwrap();
             assert_eq!(assignment(t.as_table()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_plain_ignore_rules_are_ignored_apps() {
+        let doc: DocumentMut = RULES.parse().unwrap();
+        let found: Vec<_> = doc["rules"].as_array_of_tables().unwrap().iter().filter_map(ignore_rule).collect();
+        assert_eq!(found, vec![
+            ("Notepad.exe".into(), String::new()),
+            (r"C:\Users\me\dev\*".into(), String::new()),
+            (String::new(), "Scratch".into()),
+        ]);
+        for bad in [
+            "exe = \"a.exe\"",
+            "exe = \"a.exe\"\nignore = false",
+            "exe = \"a.exe\"\nignore = true\nfloat = true",
+            "exe = \"a.exe\"\npath = \"C:/a.exe\"\nignore = true",
+            "ignore = true",
+        ] {
+            let t: DocumentMut = bad.parse().unwrap();
+            assert_eq!(ignore_rule(t.as_table()), None, "{bad}");
         }
     }
 
@@ -1513,15 +1746,22 @@ workspace = 5
         write_assignments(&mut doc, &[app(Some(0), "Discord.exe", 2), app(None, "Slack.exe", 6), app(None, "", 1)]).unwrap();
         let out = doc.to_string();
         let cfg: Config = toml::from_str(&out).unwrap();
-        let got: Vec<_> = cfg.rules.iter().map(|r| (r.exe.clone().unwrap(), r.workspace, r.float)).collect();
+        let got: Vec<_> = cfg.rules.iter().map(|r| (r.exe.clone(), r.path.clone(), r.workspace, r.float, r.ignore)).collect();
         assert_eq!(got, vec![
-            ("Discord.exe".into(), Some(2), false),
-            ("Calculator.exe".into(), None, true),
-            ("Spotify.exe".into(), Some(4), true),
-            ("Slack.exe".into(), Some(6), false),
+            (Some("Discord.exe".into()), None, Some(2), false, false),
+            (Some("Calculator.exe".into()), None, None, true, false),
+            (Some("Spotify.exe".into()), None, Some(4), true, false),
+            (Some("Notepad.exe".into()), None, None, false, true),
+            (None, Some(r"C:\Users\me\dev\*".into()), None, false, true),
+            (None, None, None, false, true), // Scratch: title only
+            (Some("Both.exe".into()), Some(r"C:\x\Both.exe".into()), None, false, true),
+            (Some("Bar.exe".into()), None, None, false, false),
+            (Some("Floaty.exe".into()), None, None, true, true),
+            (Some("Slack.exe".into()), None, Some(6), false, false),
         ]);
         assert!(out.contains("# Window rules header"));
         assert!(out.contains("exe = \"Discord.exe\"   # chat\nworkspace = 2"), "trailing comment kept:\n{out}");
+        assert!(out.contains("exe = \"Notepad.exe\"   # ignore notes\nignore = true"), "ignore rules untouched:\n{out}");
         assert!(!out.contains("Foobar") && !out.contains("# music"));
         assert!(out.find("Slack.exe").unwrap() < out.find("[keybinds]").unwrap(), "new rules go with the others:\n{out}");
         assert_eq!(cfg.keybinds.len(), 1);
@@ -1541,11 +1781,66 @@ workspace = 5
     }
 
     #[test]
+    fn writing_ignores_leaves_other_rules_alone() {
+        let mut doc: DocumentMut = RULES.parse().unwrap();
+        // Notepad's exe pattern changes (its comment stays), the dev path becomes a file name
+        // (path -> exe), Scratch is removed, and new ignores are appended.
+        write_ignores(&mut doc, &[
+            ignore(Some(0), "note*.exe", ""),
+            ignore(Some(1), "MyApp.exe", ""),
+            ignore(None, r"C:\Builds\*", "Agent"),
+            ignore(None, "mytool-?.exe", ""),
+        ]).unwrap();
+        let out = doc.to_string();
+        let cfg: Config = toml::from_str(&out).unwrap();
+        let got: Vec<_> = cfg.rules.iter().filter(|r| r.ignore).map(|r| (r.exe.clone(), r.path.clone(), r.title.clone(), r.float)).collect();
+        assert_eq!(got, vec![
+            (Some("note*.exe".into()), None, None, false),
+            (Some("MyApp.exe".into()), None, None, false),
+            (Some("Both.exe".into()), Some(r"C:\x\Both.exe".into()), None, false),
+            (Some("Floaty.exe".into()), None, None, true),
+            (None, Some(r"C:\Builds\*".into()), Some("Agent".into()), false),
+            (Some("mytool-?.exe".into()), None, None, false),
+        ]);
+        assert!(out.contains("# Window rules header"));
+        assert!(out.contains("exe = \"note*.exe\"   # ignore notes\nignore = true"), "trailing comment kept:\n{out}");
+        assert!(out.contains("exe = \"Discord.exe\"   # chat\nworkspace = 3"), "workspace rules untouched:\n{out}");
+        assert!(!out.contains("Scratch"), "{out}");
+        assert!(out.find("Builds").unwrap() < out.find("[keybinds]").unwrap(), "new ignores go with the others:\n{out}");
+        assert_eq!(cfg.rules.iter().filter(|r| r.ignore).count(), 6);
+        assert_eq!(cfg.rules[0].workspace, Some(3));
+    }
+
+    #[test]
+    fn program_field_writes_exe_or_path() {
+        let mut doc: DocumentMut = "[general]\nworkspaces = 9\n".parse().unwrap();
+        write_assignments(&mut doc, &[app(None, r"C:\Tools\*", 2), app(None, "foo-*.exe", 3)]).unwrap();
+        let cfg: Config = toml::from_str(&doc.to_string()).unwrap();
+        assert_eq!(cfg.rules[0].path.as_deref(), Some(r"C:\Tools\*"));
+        assert_eq!(cfg.rules[0].exe, None);
+        assert_eq!(cfg.rules[0].workspace, Some(2));
+        assert_eq!(cfg.rules[1].exe.as_deref(), Some("foo-*.exe"));
+        assert_eq!(cfg.rules[1].path, None);
+        assert_eq!(cfg.rules[1].workspace, Some(3));
+    }
+
+    #[test]
     fn assignment_validation() {
         assert_eq!(assign_error(&app(None, "", 99), 9), None, "blank rows are ignored");
         assert!(assign_error(&app(None, "Discord.exe", 3), 9).is_none());
-        assert!(assign_error(&app(None, "Discord", 3), 9).is_some());
-        assert!(assign_error(&app(None, r"C:\x\Discord.exe", 3), 9).is_some());
+        assert_eq!(assign_error(&app(None, "Discord", 3), 9).is_some(), cfg!(windows), "Windows needs .exe");
+        assert!(assign_error(&app(None, "myapp-*.exe", 3), 9).is_none());
+        assert!(assign_error(&app(None, "*dev*", 3), 9).is_none());
+        assert!(assign_error(&app(None, r"C:\x\Discord.exe", 3), 9).is_none(), "paths are Program values");
+        assert!(assign_error(&app(None, r"C:\x\*", 3), 9).is_none());
         assert!(assign_error(&app(None, "Discord.exe", 10), 9).is_some());
+
+        assert_eq!(ignore_error(&ignore(None, "", "")), None, "blank rows are ignored");
+        assert!(ignore_error(&ignore(None, "MyApp.exe", "")).is_none());
+        assert!(ignore_error(&ignore(None, "myapp-*.exe", "")).is_none());
+        assert!(ignore_error(&ignore(None, "*dev*", "")).is_none());
+        assert!(ignore_error(&ignore(None, r"C:\Users\me\dev\*", "")).is_none());
+        assert!(ignore_error(&ignore(None, "", "Scratch")).is_none());
+        assert_eq!(ignore_error(&ignore(None, "MyApp", "")).is_some(), cfg!(windows), "Windows needs .exe");
     }
 }
