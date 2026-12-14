@@ -1,12 +1,19 @@
-# Pushing a tag like v0.5.0 builds the installers and attaches them to a GitHub release:
-# lattice-setup-<version>.exe for Windows (installer/build.ps1) and lattice-<version>-macos.dmg
-# (installer/macos/build.sh).
+# Pushing a tag like v0.5.0 builds the Windows installer (installer/build.ps1) and attaches
+# lattice-setup-<version>.exe to a GitHub release. The macOS disk image
+# (lattice-<version>-macos.dmg, installer/macos/build.sh) is optional and never built on a tag
+# push: run this workflow by hand on the tag (Actions > release > Run workflow, pick the tag,
+# tick "macos") to check on macOS too and attach the .dmg.
 name: release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also check and build for macOS (attaches the .dmg)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -15,6 +22,8 @@ jobs:
   # Tests and the platform check (check.yml) must pass before any installer is built.
   check:
     uses: ./.github/workflows/check.yml
+    with:
+      macos: ${{ inputs.macos == true }}
 
   windows:
     needs: check
@@ -39,6 +48,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: inputs.macos == true
     needs: check
     runs-on: macos-latest
     steps:
@@ -54,9 +64,13 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-  # One job creates the release, so the two builds can't race to create it.
+  # One job creates the release, so the two builds can't race to create it. It waits for the
+  # macOS build when that runs, and goes ahead without it when it's skipped.
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/')
+      && needs.windows.result == 'success'
+      && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
@@ -72,4 +86,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" dist/*.exe dist/*.dmg --clobber
+          gh release upload "$TAG" dist/* --clobber

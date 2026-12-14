@@ -769,8 +769,9 @@ The last command renders the teaser frames with Rune; `--music music.m4a` writes
 soundtrack.
 
 `bash scripts/check-platforms.sh` runs the tests, warnings as errors, and on macOS or Linux
-also type-checks the Windows build (no MSVC needed). CI runs it on Windows and macOS before
-each release, not on pull requests, so run it before opening one.
+also type-checks the Windows build (no MSVC needed). CI runs it on Windows before each release
+(macOS only when the release workflow is run by hand with `macos` ticked), not on pull
+requests, so run it before opening one.
 
 Each module opens with a `//!` comment saying what it owns. The code map in
 [AGENTS.md](AGENTS.md) says where to start reading for each kind of change: threads, the

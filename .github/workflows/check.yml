@@ -1,18 +1,28 @@
 # Before every release (called from release.yml) or by hand: lattice builds and passes its
-# tests on Windows and macOS, and Win32 stays inside the platform/windows/ folders
-# (scripts/check-platforms.sh). It doesn't run on pushes or pull requests.
+# tests on Windows, and Win32 stays inside the platform/windows/ folders
+# (scripts/check-platforms.sh). macOS joins only when asked (`macos: true`), since a tag push
+# doesn't build for macOS any more. It doesn't run on pushes or pull requests.
 name: check
 
 on:
   workflow_call:
+    inputs:
+      macos:
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also check on macOS
+        type: boolean
+        default: false
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.macos && '["windows-latest", "macos-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

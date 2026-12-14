@@ -38,14 +38,15 @@ fails otherwise. A new OS call needs a function in both back ends.
 | Settings window | `settings/` (separate process, `--settings`; edits config.toml with `toml_edit`); the Setups tab in `settings/setups/` (`model.rs` state, `canvas.rs` canvas and drags, `view.rs` pages, `catalog.rs` the add picker's programs, `io.rs` save/capture/restore, `samples.rs` `--scene setups*` data) |
 | Tour, focus border, updates | `tour/` (asks lattice through `platform/windows/control.rs`), `border.rs` + `platform/windows/border.rs`, `update.rs` + `update_toast.rs` |
 | CLI entry for terminals | `bin/lattice-console.rs` (builds `lattice.com`) |
-| Installers and releases | `installer/build.ps1` + `lattice.iss` (Windows setup exe); `installer/macos/build.sh` + `Info.plist` (lattice.app in a .dmg; the icon comes from `build.rs`); `.github/workflows/release.yml` builds both on a `v*` tag |
+| Installers and releases | `installer/build.ps1` + `lattice.iss` (Windows setup exe); `installer/macos/build.sh` + `Info.plist` (lattice.app in a .dmg; the icon comes from `build.rs`); `.github/workflows/release.yml` builds the Windows one on a `v*` tag, the macOS one only when run by hand with `macos` ticked |
 | User docs | `README.md`: command table under "Scripting", hook events table, "How workspaces work" |
 
 Unit tests sit in each module's `mod tests`; `ipc.rs` `tests::sample()` is a ready-made
 `State` for event and query tests. `bash scripts/check-platforms.sh` runs them on the host and
 also `cargo check`s Windows from macOS or Linux (no MSVC needed: `scripts/msvc-stub.sh` stands
-in for the C tools, nothing links). CI runs it on Windows and macOS before each release, not on
-pull requests, so run it locally before opening one.
+in for the C tools, nothing links). CI runs it on Windows before each release (macOS only when
+`release.yml` is run by hand with `macos` ticked), not on pull requests, so run it locally
+before opening one.
 
 ## Testing changes in a real lattice
 
