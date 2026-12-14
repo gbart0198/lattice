@@ -113,11 +113,6 @@ pub fn pid(hwnd: Hwnd) -> u32 {
     pid
 }
 
-/// The process image file name, e.g. "firefox.exe". Empty when access is denied.
-pub fn exe_name(hwnd: Hwnd) -> String {
-    exe_path(hwnd).rsplit(['\\', '/']).next().unwrap_or_default().to_string()
-}
-
 /// The full path of the window's process image. Empty when access is denied.
 pub fn exe_path(hwnd: Hwnd) -> String {
     let pid = pid(hwnd);
@@ -206,7 +201,8 @@ pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
     if title.is_empty() {
         return None;
     }
-    let exe = exe_name(hwnd);
+    let path = exe_path(hwnd);
+    let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
     if IGNORED_EXES.iter().any(|e| e.eq_ignore_ascii_case(&exe)) {
         return None;
     }
@@ -218,7 +214,7 @@ pub fn candidate(hwnd: Hwnd) -> Option<Candidate> {
     if exe.eq_ignore_ascii_case("lattice.exe") || (!own.is_empty() && exe.eq_ignore_ascii_case(own)) {
         return None;
     }
-    Some(Candidate { exe, class, title, resizable: st.contains(WS_THICKFRAME) })
+    Some(Candidate { exe, path, class, title, resizable: st.contains(WS_THICKFRAME) })
 }
 
 pub fn enum_windows() -> Vec<Hwnd> {

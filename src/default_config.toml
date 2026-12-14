@@ -230,19 +230,23 @@ index_exclude = ["node_modules", ".git", ".svn", ".hg", "target", "__pycache__",
 # =============================================================================================
 # Each [[rules]] entry matches windows on the fields you set, all of which must match:
 #   exe   - the program's file name ("Code.exe" on Windows, "Safari" on macOS)
+#   path  - the program's full executable path, or a folder it lives in
 #   class - the window class on Windows; the window's subrole on macOS
 #   title - text anywhere in the window's title
-# All three are case-insensitive. `lattice --list` prints them for every open window.
+# All are case-insensitive. exe, path, class and title take wildcards: * is any run of
+# characters and ? is one. A wildcard title must match the whole title (*- Preview means
+# ends with); a path without wildcards matches that executable or anything in that folder.
+# `lattice --list` prints these values for every open window.
 # Then it applies any of:
 #   float = true      managed (follows its workspace) but not tiled
-#   ignore = true     never touched by lattice
+#   ignore = true     never tiled, moved or hidden by lattice (saving releases matches)
 #   workspace = N     opens on workspace N without switching you there (the first matching
 #                     rule with a workspace wins)
 #   repaint = true    force a redraw after switching to it (for apps that come back black)
 # A workspace rule applies when a window opens, and to windows already open when lattice
 # starts. After a reload, open windows move only if their app's workspace rule changed, so a
 # window you moved by hand stays put. The settings window's Apps tab edits the rules that only
-# set exe/title and a workspace, and leaves the others alone.
+# set exe/path/title with a workspace or ignore = true, and leaves the others alone.
 #
 # The rules below are for Windows apps; on macOS they match nothing and do no harm.
 [[rules]]
@@ -269,6 +273,11 @@ float = true
 # [[rules]]
 # exe = "Discord.exe"
 # workspace = 3
+
+# Ignore everything an agent builds under a dev folder:
+# [[rules]]
+# path = "C:\\Users\\me\\dev\\*"
+# ignore = true
 
 # =============================================================================================
 # Hooks: run your own command when something happens

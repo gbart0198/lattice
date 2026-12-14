@@ -87,14 +87,14 @@ fn list() {
     println!("\nWindows lattice would manage:");
     for hwnd in win::enum_windows() {
         let Some(c) = win::candidate(hwnd) else { continue };
-        let rule = cfg.rules.iter().filter(|r| r.matches(&c.exe, &c.class, &c.title));
+        let rule = cfg.rules.iter().filter(|r| r.matches(&c.exe, &c.path, &c.class, &c.title));
         let (mut ignore, mut float) = (false, cfg.general.float_unresizable && !c.resizable);
         for r in rule {
             ignore |= r.ignore;
             float |= r.float;
         }
         let mode = if ignore { "ignored" } else if float { "floating" } else { "tiled" };
-        let ws = match config::rule_workspace(&cfg.rules, &c.exe, &c.class, &c.title) {
+        let ws = match config::rule_workspace(&cfg.rules, &c.exe, &c.path, &c.class, &c.title) {
             Some(n) if !ignore => format!("ws {n}"),
             _ => String::new(),
         };

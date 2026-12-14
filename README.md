@@ -206,7 +206,8 @@ Press **Win+Alt+Comma** (Command+Option+Comma on macOS) to open the settings win
 floats above everything and is never tiled, with these tabs:
 
 - **General**: layouts, gaps, workspaces, animations, updates and behavior.
-- **Apps**: which workspace an app opens on (see [App workspaces](#app-workspaces)).
+- **Apps**: which workspace an app opens on, and which apps lattice ignores (see
+  [App workspaces](#app-workspaces) and [Ignoring apps](#ignoring-apps)).
 - **Setups**: make, edit and restore [setups](#setups).
 - **Bar**: style (bar or pill), placement, what it shows, size, colors, and a font picker that
   lists every installed font, with a live preview.
@@ -244,9 +245,11 @@ Settings shared by all layouts:
 - `gaps_inner`: gap between windows.
 - `gaps_outer`: gap at the screen edges.
 - `float_unresizable`: dialogs and windows that can't be resized float instead of tiling.
-- `[[rules]]`: float, ignore or pin windows to a workspace, matched by exe, window class or
-  title. Run `lattice --list` to find these values. `repaint = true` fixes apps that come back
-  black after a workspace switch; Steam has it by default.
+- `[[rules]]`: float, ignore or pin windows to a workspace, matched by exe, path, window
+  class or title. `exe`, `path`, `class` and `title` take wildcards (`*` is any run of
+  characters, `?` one character); `path` matches the executable's full path or a folder it
+  lives in. Run `lattice --list` to find these values. `repaint = true` fixes apps that come
+  back black after a workspace switch; Steam has it by default.
 
 ### App workspaces
 
@@ -259,11 +262,37 @@ workspace = 3
 ```
 
 Or add it on the **Apps** tab of the settings window (Win+Alt+Comma), which edits these rules
-for you (the program's file name, optionally text in its title, and a workspace) and leaves
-your other rules alone. The window opens on that workspace without switching you to it. Rules
-apply to new windows and to windows already open when lattice starts; when you save or reload,
-open windows move only if their app's rule is new or changed, so a window you moved by hand
-stays put.
+for you (the program's file name or path/pattern, optionally text in its title, and a
+workspace) and leaves your other rules alone. The window opens on that workspace without
+switching you to it. Rules apply to new windows and to windows already open when lattice
+starts; when you save or reload, open windows move only if their app's rule is new or changed,
+so a window you moved by hand stays put.
+
+### Ignoring apps
+
+`ignore = true` leaves an app alone: lattice never tiles, moves or hides its windows. Match by
+program, title, path or wildcards (`*` is any run of characters, `?` one; all
+case-insensitive). For example, ignore everything an agent builds under a dev folder:
+
+```toml
+[[rules]]
+path = 'C:\Users\me\dev\*'
+ignore = true
+
+[[rules]]
+exe = "mytool-*.exe"
+title = "*- Preview"   # a wildcard title must match the whole title
+ignore = true
+```
+
+`exe` and `class` match the whole name. A `path` without wildcards matches that exact
+executable or anything in that folder, so `path = 'C:\Users\me\dev'` works without the
+`*`. `title` without wildcards matches text anywhere in the title. Saving releases any open
+windows a new ignore rule matches.
+
+Add or edit them under **Ignored apps** on the **Apps** tab of the settings window; it edits
+rules that only set `exe` or `path` and/or `title` with `ignore = true` and leaves the
+rest in `config.toml`.
 
 ### Setups
 
