@@ -287,6 +287,12 @@ pub trait Backend {
     fn raise(&mut self, _t: Thumb) -> bool {
         false
     }
+    /// Window `h` is gone from the screen: so is any preview of it that was retired.
+    fn forget(&mut self, _h: WindowId) {}
+    /// The windows around the ones that move aren't what they were.
+    fn look_again(&mut self) {}
+    /// lattice is quitting: every window placed has to be there before it does.
+    fn finish(&mut self) {}
     /// The preview that carries the focus border along, if any.
     fn outline(&mut self, _t: Option<Thumb>) {}
     /// How long a window just shown waits before its preview slides in (see `WARMUP`).
@@ -507,10 +513,23 @@ impl<B: Backend> Animator<B> {
         !self.anims.is_empty() || !self.unfading.is_empty()
     }
 
-    /// Whether `h` is out of sight behind its preview. Not once it has landed: it shows then,
-    /// though the preview stays a frame longer.
+    /// Whether `h` is out of sight behind its preview. Under a cover, not once it has landed: its
+    /// focus border takes over from the one that came along.
     pub fn is_animating(&self, h: WindowId) -> bool {
-        self.anims.get(&h).is_some_and(|a| a.stage != Stage::Landing)
+        let covers = self.backend.covers();
+        self.anims.get(&h).is_some_and(|a| !covers || a.stage != Stage::Landing)
+    }
+
+    /// Forgets `h`, which is closed or hidden: its preview may be up still, though it landed.
+    pub fn forget(&mut self, h: WindowId) {
+        self.backend.forget(h);
+    }
+
+    /// A window came, went, or came forward: what the back end covers is out of date.
+    pub fn look_again(&mut self) {
+        if self.busy() {
+            self.backend.look_again();
+        }
     }
 
     /// Where an animating window is headed.
@@ -764,12 +783,14 @@ impl<B: Backend> Animator<B> {
         done
     }
 
-    /// Makes every window still waiting to be hidden opaque now.
+    /// Makes every window still waiting to be hidden opaque now, and has every one that was
+    /// moved be there: lattice is about to quit.
     pub fn flush(&mut self) {
         for (h, f, _) in std::mem::take(&mut self.unfading) {
             self.backend.unfade(h, f);
         }
         self.settle();
+        self.backend.finish();
     }
 
     /// Closes the overlay and stops the clock once nothing is left to do.
@@ -1011,7 +1032,7 @@ mod tests {
         assert!(a.is_animating(1));
         assert_eq!(a.tick(t0 + t.dur), vec![(1, After::Nothing)]);
         assert_eq!(take(&mut a), ["show 1 400 0", "unfade 1"]);
-        assert!(a.busy() && !a.is_animating(1), "it shows: its border can come back");
+        assert!(a.busy());
         a.tick(t0 + t.dur + 8 * MS);
         assert_eq!(take(&mut a), ["drop 1", "idle"]);
         assert!(!a.busy());
@@ -1192,6 +1213,7 @@ mod tests {
         a.backend.slow.push(2);
         let end = a.anims[&1].start + t.dur;
         assert_eq!(a.tick(end), vec![(1, After::Nothing)]);
+        assert!(!a.is_animating(1) && a.is_animating(2), "the first one's border can come back");
         a.tick(end + 8 * MS);
         let log = take(&mut a);
         assert!(log.contains(&"retire 1".into()) && !log.contains(&"idle".into()), "{log:?}");

@@ -1,6 +1,6 @@
-//! The cover on screen (see the parent module): one overlay window with, from the back, a
-//! picture of what's behind the moving windows, a card for each of them, pictures of the windows
-//! that stand among them, and the focus border. Main thread only.
+//! The cover on screen (see the parent module): an overlay window on each monitor it reaches
+//! with, from the back, a picture of what's behind the moving windows, a card for each of them,
+//! pictures of the windows that stand among them, and the focus border. Main thread only.
 //!
 //! A card is a shadow and a body. The body cuts its pictures to the window's shape; the newest
 //! picture fades in over the ones before it. Every layer's glide is keyframes on one clock.
@@ -34,6 +34,8 @@ const REPAINT: f64 = 0.12;
 const CLEAR: f64 = 0.08;
 /// About a frame, seconds.
 const OVERLAP: f64 = 0.02;
+/// The focus border's height among the cards: over all of them.
+const OUTLINE_Z: f64 = 1e6;
 /// The dark line macOS draws around a window, outside it (points): it's part of the shadow.
 const RIM: f64 = 0.5;
 /// How far from its right and bottom edges a picture is drawn out to fill a bigger card
@@ -68,7 +70,7 @@ pub struct Glide {
 
 type Layer = Retained<AnyObject>;
 
-/// A glide as the layers have it: frames in points from the desktop's top-left.
+/// A glide as the layers have it: frames in points.
 #[derive(Clone)]
 struct Run {
     frames: Rc<Vec<[f64; 4]>>,
@@ -76,32 +78,62 @@ struct Run {
     begin: f64,
 }
 
-struct Card {
+/// One of a card's pictures.
+#[derive(Clone)]
+struct Shown {
+    picture: Rc<Picture>,
+    /// Points.
+    size: (f64, f64),
+    /// When it has faded in, on Core Animation's clock.
+    by: f64,
+}
+
+/// What a card is, whichever monitor it's drawn on.
+#[derive(Clone)]
+struct Face {
     window: WindowId,
-    group: Layer,
-    shadow: Layer,
-    body: Layer,
-    /// Its pictures, oldest first, with their sizes (points) and when each has faded in.
-    pictures: Vec<(Layer, (f64, f64), f64)>,
+    /// The window's corner radius, points.
+    radius: f64,
     /// Where it is, or is going (points).
     at: [f64; 4],
     run: Option<Run>,
+    /// Oldest first.
+    pictures: Vec<Shown>,
 }
 
-struct Stage {
+struct Card {
+    face: Face,
+    group: Layer,
+    shadow: Layer,
+    body: Layer,
+    /// `face.pictures`' layers.
+    pictures: Vec<Layer>,
+}
+
+/// One monitor's part of the cover. macOS shows a window on one display only (unless the
+/// displays share their Spaces), so each has a window of its own; a card on its way from one to
+/// the other is on both.
+struct Pane {
     window: Retained<NSWindow>,
-    /// Every monitor, in screen pixels: what the window covers.
-    desk: Rect,
-    /// Holds everything; its coordinates count down from the desktop's top-left.
+    /// The monitor, in screen pixels: what the window covers.
+    monitor: Rect,
+    /// Holds everything.
     root: Layer,
     back: Layer,
     /// Holds the cards and the pictures among them, stacked by their height (`zPosition`).
     middle: Layer,
     among: Vec<Layer>,
-    /// The height the last card raised was given.
-    top: f64,
     cards: HashMap<Thumb, Card>,
     outline: Option<(Thumb, Layer, f64)>,
+    /// It covers something now.
+    up: bool,
+}
+
+#[derive(Default)]
+struct Stage {
+    panes: Vec<Pane>,
+    /// The height the last card raised was given.
+    top: f64,
     /// Counts covers, so the end of one's fade doesn't take down the next.
     turn: u64,
     /// On its way out.
@@ -109,7 +141,7 @@ struct Stage {
 }
 
 thread_local! {
-    static STAGE: RefCell<Option<Stage>> = const { RefCell::new(None) };
+    static STAGE: RefCell<Stage> = RefCell::default();
 }
 
 /// Runs `f` with implicit animations off, as one change on screen.
@@ -125,57 +157,75 @@ fn at_once<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+fn with<T>(f: impl FnOnce(&mut Stage) -> T) -> T {
+    STAGE.with(|s| at_once(|| f(&mut s.borrow_mut())))
+}
+
 /// Puts the cover up, or changes the one that is: on its way to the screen when this returns.
 pub fn cover(mtm: MainThreadMarker, scene: Scene, gone: &[Thumb], raised: &[Thumb], outline: Option<Thumb>) {
-    STAGE.with(|s| {
-        let mut s = s.borrow_mut();
-        let s = s.get_or_insert_with(|| Stage::new(mtm));
-        at_once(|| {
-            if s.clearing {
-                s.wipe();
-            }
-            s.turn += 1;
-            let desk = desktop();
-            if s.desk != desk {
-                s.desk = desk;
-                s.window.setFrame_display(screens::cocoa_rect(desk), false);
-                // Its coordinates count down from its top, so it has to have a height.
-                put(&s.root, s.points(desk));
-            }
-            let show = |at: [f64; 4], p: &Picture, on: &Layer| {
-                let l = layer();
-                paint(&l, p);
-                put(&l, at);
-                add(on, &l);
-                l
-            };
-            empty(&s.back);
-            for (r, p) in scene.back {
-                show(s.points(r), &p, &s.back);
-            }
-            s.among.drain(..).for_each(|l| remove(&l));
-            for (z, r, p) in scene.among {
-                let l = show(s.points(r), &p, &s.middle);
-                lift(&l, z);
-                s.among.push(l);
-            }
-            for c in scene.cards {
-                s.deal(c);
-            }
-            for c in s.cards.values() {
-                lift(&c.group, scene.order.iter().find(|o| o.0 == c.window).map_or(0.0, |o| o.1));
-            }
-            s.top = scene.order.len() as f64;
-            s.change(gone, raised, outline);
-            s.window.orderFrontRegardless();
-            border::over_cover(s.outline.is_some());
-        });
-        // Not when the run loop gets round to it: windows start to move under it now.
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), flush];
+    with(|s| {
+        if s.clearing {
+            s.wipe();
         }
-        mover::covered();
+        s.turn += 1;
+        s.top = scene.order.len() as f64;
+        let monitors: Vec<Rect> = screens::cached().iter().map(|m| m.rect).collect();
+        s.panes.retain(|p| monitors.contains(&p.monitor));
+        for m in monitors.into_iter().filter(|m| scene.back.iter().any(|(r, _)| holds(m, r))) {
+            if !s.panes.iter().any(|p| p.monitor == m) {
+                s.panes.push(Pane::new(mtm, m));
+            }
+        }
+        let new: Vec<(Thumb, Face)> = scene.cards.into_iter().map(|c| (c.card, Face::new(c))).collect();
+        // A monitor that wasn't covered yet gets the cards that are under way elsewhere.
+        let old: Vec<(Thumb, Face)> = s.panes.iter().find(|p| p.up).map(|p| p.cards.iter().map(|(t, c)| (*t, c.face.clone())).collect()).unwrap_or_default();
+        for p in &mut s.panes {
+            let backs: Vec<_> = scene.back.iter().filter(|(r, _)| holds(&p.monitor, r)).collect();
+            if backs.is_empty() && !p.up {
+                continue;
+            }
+            empty(&p.back);
+            for (r, picture) in backs {
+                show(points(*r), picture, &p.back);
+            }
+            p.among.drain(..).for_each(|l| remove(&l));
+            for (z, r, picture) in scene.among.iter().filter(|(_, r, _)| holds(&p.monitor, r)) {
+                let l = show(points(*r), picture, &p.middle);
+                lift(&l, *z);
+                p.among.push(l);
+            }
+            let under_way = if p.up { &[][..] } else { &old[..] };
+            for (t, face) in under_way.iter().chain(&new) {
+                p.deal(*t, face.clone());
+            }
+            for c in p.cards.values() {
+                lift(&c.group, scene.order.iter().find(|o| o.0 == c.face.window).map_or(0.0, |o| o.1));
+            }
+            p.up = true;
+            p.window.orderFrontRegardless();
+        }
+        s.change(gone, raised, outline);
+        border::over_cover(s.panes.iter().any(|p| p.outline.is_some()));
     });
+    // Not when the run loop gets round to it: windows start to move under it now.
+    unsafe {
+        let _: () = msg_send![class!(CATransaction), flush];
+    }
+    mover::covered();
+}
+
+/// Whether monitor `m` has `r` on it (each picture is of one monitor's part).
+fn holds(m: &Rect, r: &Rect) -> bool {
+    m.contains(r.center())
+}
+
+/// A new layer with `picture`, at `at` in `on`.
+fn show(at: [f64; 4], picture: &Picture, on: &AnyObject) -> Layer {
+    let l = layer();
+    paint(&l, picture);
+    put(&l, at);
+    add(on, &l);
+    l
 }
 
 /// Sends cards off, all at `begin` on Core Animation's clock.
@@ -184,10 +234,13 @@ pub fn go(glides: Vec<Glide>, begin: f64, gone: &[Thumb], raised: &[Thumb], outl
         s.change(gone, raised, outline);
         // Cards that wait for this start when it gets here, however late that is: they'd jump
         // ahead otherwise. Ones already under way keep the time their motion was worked out for.
-        let moving = glides.iter().any(|g| s.cards.get(&g.card).is_some_and(|c| c.run.is_some()));
-        let begin = if moving { begin } else { begin.max(now()) };
+        let under_way = |t: &Thumb| s.panes.iter().any(|p| p.cards.get(t).is_some_and(|c| c.face.run.is_some()));
+        let begin = if glides.iter().any(|g| under_way(&g.card)) { begin } else { begin.max(now()) };
+        let scale = screens::scale();
         for g in glides {
-            s.send(g, begin);
+            let frames: Vec<[f64; 4]> = g.frames.iter().map(|f| f.map(|v| v / scale)).collect();
+            let run = Run { frames: Rc::new(frames), dur: g.dur, begin };
+            s.panes.iter_mut().for_each(|p| p.send(g.card, &run));
         }
     });
 }
@@ -198,29 +251,30 @@ pub fn repaint(h: WindowId, r: Rect, picture: Picture) {
         if s.clearing {
             return;
         }
-        let scale = screens::scale();
-        let Some(c) = s.cards.values_mut().find(|c| c.window == h) else { return };
         let t = now();
-        // Whatever a picture that has faded in hides can go.
-        if let Some(i) = c.pictures.iter().rposition(|p| p.2 <= t) {
-            c.pictures.drain(..i).for_each(|(l, _, _)| remove(&l));
+        let [_, _, w, h_] = points(r);
+        let shown = Shown { picture: Rc::new(picture), size: (w, h_), by: t + REPAINT };
+        for c in s.panes.iter_mut().flat_map(|p| p.cards.values_mut()).filter(|c| c.face.window == h) {
+            // Whatever a picture that has faded in hides can go.
+            if let Some(i) = c.face.pictures.iter().rposition(|p| p.by <= t) {
+                c.face.pictures.drain(..i);
+                c.pictures.drain(..i).for_each(|l| remove(&l));
+            }
+            let l = c.add_picture(shown.clone());
+            fade(&l, 0.0, 1.0, REPAINT, 0.0);
         }
-        let size = (r.w as f64 / scale, r.h as f64 / scale);
-        let l = c.add_picture(&picture, size, t + REPAINT);
-        fade(&l, 0.0, 1.0, REPAINT, 0.0);
     });
 }
 
 /// The real focus border is back: the one on the cover goes, once the real one is sure to be on
 /// screen (it's another window, and took a frame longer).
 pub fn drop_outline() {
-    let Some(old) = with(|s| s.outline.as_ref().map(|o| (o.0, s.turn))).flatten() else { return };
+    let of = |s: &Stage| s.panes.iter().find_map(|p| p.outline.as_ref()).map(|o| (o.0, s.turn));
+    let Some(old) = with(|s| of(s)) else { return };
     after(OVERLAP, move || {
         with(|s| {
-            if s.outline.as_ref().is_some_and(|o| (o.0, s.turn) == old)
-                && let Some((_, l, _)) = s.outline.take()
-            {
-                remove(&l);
+            if of(s) == Some(old) {
+                s.panes.iter_mut().filter_map(|p| p.outline.take()).for_each(|(_, l, _)| remove(&l));
             }
         });
     });
@@ -234,23 +288,30 @@ fn after(secs: f64, f: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Every window is where it was going: the cover goes.
-pub fn clear() {
+/// The cover goes: it `fades` into windows that look the same, or is gone at once.
+pub fn clear(fades: bool) {
     let turn = with(|s| {
-        s.clearing = true;
-        // The value it's left at, for the frames after the fade is over.
-        unsafe {
-            let _: () = msg_send![&*s.root, setOpacity: 0.0f32];
+        if !fades {
+            s.wipe();
         }
-        // Not at once: the real focus border is on its way.
-        fade(&s.root, 1.0, 0.0, CLEAR, OVERLAP);
-        s.turn
+        if s.clearing || !fades {
+            return None;
+        }
+        s.clearing = true;
+        for p in &s.panes {
+            // The value it's left at, for the frames after the fade is over.
+            unsafe {
+                let _: () = msg_send![&*p.root, setOpacity: 0.0f32];
+            }
+            // Not at once: the real focus border is on its way.
+            fade(&p.root, 1.0, 0.0, CLEAR, OVERLAP);
+        }
+        Some(s.turn)
     });
     let Some(turn) = turn else { return };
     after(CLEAR + 2.0 * OVERLAP, move || {
         with(|s| {
-            if s.turn == turn {
-                s.window.orderOut(None);
+            if s.turn == turn && s.clearing {
                 s.wipe();
             }
         });
@@ -261,8 +322,8 @@ pub fn clear() {
 /// left and right edges, in points; cards not drawn yet are left out. For the demo's trace.
 pub(crate) fn presented() -> Vec<(Thumb, f64, f64)> {
     with(|s| {
-        s.cards
-            .iter()
+        let cards = s.panes.iter().find(|p| p.up).into_iter().flat_map(|p| &p.cards);
+        cards
             .filter_map(|(t, c)| {
                 // None until the layer has been on screen.
                 let shown: *mut AnyObject = unsafe { msg_send![&*c.body, presentationLayer] };
@@ -271,55 +332,76 @@ pub(crate) fn presented() -> Vec<(Thumb, f64, f64)> {
             })
             .collect()
     })
-    .unwrap_or_default()
-}
-
-fn with<T>(f: impl FnOnce(&mut Stage) -> T) -> Option<T> {
-    STAGE.with(|s| s.borrow_mut().as_mut().map(|s| at_once(|| f(s))))
 }
 
 impl Stage {
-    fn new(mtm: MainThreadMarker) -> Self {
-        let desk = desktop();
-        let window = overlay::window(mtm, screens::cocoa_rect(desk), LEVEL);
+    /// Takes the cover off the screen, and everything off it, ready for the next one.
+    fn wipe(&mut self) {
+        for p in self.panes.iter_mut().filter(|p| p.up) {
+            p.window.orderOut(None);
+            p.wipe();
+        }
+        self.clearing = false;
+    }
+
+    fn change(&mut self, gone: &[Thumb], raised: &[Thumb], outline: Option<Thumb>) {
+        for t in raised {
+            self.top += 1.0;
+            self.panes.iter().filter_map(|p| p.cards.get(t)).for_each(|c| lift(&c.group, self.top));
+        }
+        for p in &mut self.panes {
+            for t in gone {
+                if let Some(c) = p.cards.remove(t) {
+                    remove(&c.group);
+                }
+            }
+            p.set_outline(outline);
+        }
+    }
+}
+
+/// A screen rect in points.
+fn points(r: Rect) -> [f64; 4] {
+    let s = screens::scale();
+    [r.x, r.y, r.w, r.h].map(|v| v as f64 / s)
+}
+
+impl Pane {
+    fn new(mtm: MainThreadMarker, monitor: Rect) -> Self {
+        let window = overlay::window(mtm, screens::cocoa_rect(monitor), LEVEL);
         let view = window.contentView().expect("a window has a content view");
         view.setWantsLayer(true);
-        let (root, back, middle) = (layer(), layer(), layer());
+        let (root, all, back, middle) = (layer(), layer(), layer(), layer());
         unsafe {
             let _: () = msg_send![&*root, setGeometryFlipped: true];
             let host: *mut AnyObject = msg_send![&*view, layer];
             let _: () = msg_send![host, addSublayer: &*root];
         }
-        add(&root, &back);
-        add(&root, &middle);
-        // `cover` gives it the desktop's size.
-        Stage { window, desk: Rect::new(0, 0, 0, 0), root, back, middle, among: Vec::new(), top: 0.0, cards: HashMap::new(), outline: None, turn: 0, clearing: false }
+        // Coordinates in it count down from its top, so it has to have a height; `all` shifts
+        // them to the screen's.
+        let [x, y, w, h] = points(monitor);
+        put(&root, [0.0, 0.0, w, h]);
+        put(&all, [-x, -y, 0.0, 0.0]);
+        add(&root, &all);
+        add(&all, &back);
+        add(&all, &middle);
+        Pane { window, monitor, root, back, middle, among: Vec::new(), cards: HashMap::new(), outline: None, up: false }
     }
 
-    /// Takes everything off, ready for the next cover.
     fn wipe(&mut self) {
         empty(&self.back);
         empty(&self.middle);
         self.among.clear();
         self.cards.clear();
-        if let Some((_, l, _)) = self.outline.take() {
-            remove(&l);
-        }
+        self.outline = None;
+        self.up = false;
         unsafe {
             let _: () = msg_send![&*self.root, removeAllAnimations];
             let _: () = msg_send![&*self.root, setOpacity: 1.0f32];
         }
-        self.clearing = false;
     }
 
-    /// A screen rect in points from the desktop's top-left.
-    fn points(&self, r: Rect) -> [f64; 4] {
-        let s = screens::scale();
-        [(r.x - self.desk.x) as f64 / s, (r.y - self.desk.y) as f64 / s, r.w as f64 / s, r.h as f64 / s]
-    }
-
-    fn deal(&mut self, new: NewCard) {
-        let at = self.points(new.at);
+    fn deal(&mut self, t: Thumb, mut face: Face) {
         let (group, shadow, body) = (layer(), layer(), layer());
         unsafe {
             let _: () = msg_send![&*body, setMasksToBounds: true];
@@ -332,33 +414,22 @@ impl Stage {
             let _: () = msg_send![&*shadow, setShadowOpacity: 0.45f32];
             let _: () = msg_send![&*shadow, setShadowRadius: 12.0f64];
             let _: () = msg_send![&*shadow, setShadowOffset: NSSize::new(0.0, 6.0)];
-            let _: () = msg_send![&*shadow, setCornerRadius: new.radius + RIM];
-            let _: () = msg_send![&*body, setCornerRadius: new.radius];
+            let _: () = msg_send![&*shadow, setCornerRadius: face.radius + RIM];
+            let _: () = msg_send![&*body, setCornerRadius: face.radius];
         }
-        put(&shadow, grown(at, RIM));
-        put(&body, at);
         add(&group, &shadow);
         add(&group, &body);
         add(&self.middle, &group);
-        let mut card = Card { window: new.window, group, shadow, body, pictures: Vec::new(), at, run: None };
-        if let Some(p) = new.picture {
-            card.add_picture(&p, (at[2], at[3]), 0.0);
+        let pictures = std::mem::take(&mut face.pictures);
+        let mut card = Card { face, group, shadow, body, pictures: Vec::new() };
+        card.place();
+        for p in pictures {
+            card.add_picture(p);
         }
-        self.cards.insert(new.card, card);
+        self.cards.insert(t, card);
     }
 
-    fn change(&mut self, gone: &[Thumb], raised: &[Thumb], outline: Option<Thumb>) {
-        for t in gone {
-            if let Some(c) = self.cards.remove(t) {
-                remove(&c.group);
-            }
-        }
-        for t in raised {
-            if let Some(c) = self.cards.get(t) {
-                self.top += 1.0;
-                lift(&c.group, self.top);
-            }
-        }
+    fn set_outline(&mut self, outline: Option<Thumb>) {
         if self.outline.as_ref().map(|o| o.0) == outline {
             return;
         }
@@ -366,58 +437,64 @@ impl Stage {
             remove(&l);
         }
         let Some((t, c)) = outline.and_then(|t| Some((t, self.cards.get(&t)?))) else { return };
-        let Some(ring) = border::ring(c.window) else { return };
+        let Some(ring) = border::ring(c.face.window) else { return };
         let l = layer();
         paint(&l, &ring.picture);
         stretch_at(&l, ring.size / 2.0, ring.size / 2.0, (ring.size, ring.size));
-        put(&l, grown(c.at, ring.margin));
-        if let Some(run) = &c.run {
-            follow(&l, run, |f| grown(f, ring.margin));
-        }
+        c.face.move_layer(&l, |f| grown(f, ring.margin));
         // Over everything, as the real one is.
-        lift(&l, 1.0);
-        add(&self.root, &l);
+        lift(&l, OUTLINE_Z);
+        add(&self.middle, &l);
         self.outline = Some((t, l, ring.margin));
     }
 
-    fn send(&mut self, g: Glide, begin: f64) {
-        let s = screens::scale();
-        let (dx, dy) = (self.desk.x as f64, self.desk.y as f64);
-        let Some(c) = self.cards.get_mut(&g.card) else { return };
-        let frames: Vec<[f64; 4]> = g.frames.iter().map(|f| [(f[0] - dx) / s, (f[1] - dy) / s, f[2] / s, f[3] / s]).collect();
-        let Some(end) = frames.last().copied() else { return };
-        let run = Run { frames: Rc::new(frames), dur: g.dur, begin };
-        c.at = end;
-        put(&c.shadow, grown(end, RIM));
-        follow(&c.shadow, &run, |f| grown(f, RIM));
-        put(&c.body, end);
-        follow(&c.body, &run, |f| f);
-        for (l, size, _) in &c.pictures {
-            put(l, filling(*size, end));
-            follow(l, &run, |f| filling(*size, f));
-        }
-        if let Some((t, l, m)) = &self.outline
-            && *t == g.card
+    fn send(&mut self, t: Thumb, run: &Run) {
+        let (Some(c), Some(end)) = (self.cards.get_mut(&t), run.frames.last()) else { return };
+        (c.face.at, c.face.run) = (*end, Some(run.clone()));
+        c.place();
+        if let Some((of, l, m)) = &self.outline
+            && *of == t
         {
-            put(l, grown(end, *m));
-            follow(l, &run, |f| grown(f, *m));
+            c.face.move_layer(l, |f| grown(f, *m));
         }
-        c.run = Some(run);
+    }
+}
+
+impl Face {
+    fn new(c: NewCard) -> Self {
+        let at = points(c.at);
+        let pictures = c.picture.map(|p| Shown { picture: Rc::new(p), size: (at[2], at[3]), by: 0.0 });
+        Face { window: c.window, radius: c.radius, at, run: None, pictures: pictures.into_iter().collect() }
+    }
+
+    /// Puts `l` where `place` says for a card that's here, and takes it along on its glide.
+    fn move_layer(&self, l: &AnyObject, place: impl Fn([f64; 4]) -> [f64; 4]) {
+        put(l, place(self.at));
+        if let Some(run) = &self.run {
+            follow(l, run, place);
+        }
     }
 }
 
 impl Card {
-    /// Adds a picture of `size` (points) on top of the others, going along with the card.
-    fn add_picture(&mut self, p: &Picture, size: (f64, f64), shown: f64) -> Layer {
-        let l = layer();
-        paint(&l, p);
-        stretch_at(&l, size.0 - SEAM, size.1 - SEAM, size);
-        put(&l, filling(size, self.at));
-        if let Some(run) = &self.run {
-            follow(&l, run, |f| filling(size, f));
+    /// Puts all its layers where `face` says.
+    fn place(&self) {
+        self.face.move_layer(&self.shadow, |f| grown(f, RIM));
+        self.face.move_layer(&self.body, |f| f);
+        for (l, p) in self.pictures.iter().zip(&self.face.pictures) {
+            self.face.move_layer(l, |f| filling(p.size, f));
         }
+    }
+
+    /// Adds a picture on top of the others, going along with the card.
+    fn add_picture(&mut self, p: Shown) -> Layer {
+        let l = layer();
+        paint(&l, &p.picture);
+        stretch_at(&l, p.size.0 - SEAM, p.size.1 - SEAM, p.size);
+        self.face.move_layer(&l, |f| filling(p.size, f));
         add(&self.body, &l);
-        self.pictures.push((l.clone(), size, shown));
+        self.pictures.push(l.clone());
+        self.face.pictures.push(p);
         l
     }
 }
@@ -562,16 +639,6 @@ fn dark() -> bool {
         let name: Retained<NSString> = msg_send![&*look, name];
         name.to_string().contains("Dark")
     }
-}
-
-/// Every monitor's rect, together (pixels).
-fn desktop() -> Rect {
-    let mons = screens::cached();
-    let edge = |f: fn(&Rect) -> i32| mons.iter().map(move |m| f(&m.rect));
-    let (Some(x), Some(y), Some(x1), Some(y1)) = (edge(|r| r.x).min(), edge(|r| r.y).min(), edge(Rect::right).max(), edge(Rect::bottom).max()) else {
-        return Rect::new(0, 0, 1, 1);
-    };
-    Rect::new(x, y, x1 - x, y1 - y)
 }
 
 #[cfg(test)]

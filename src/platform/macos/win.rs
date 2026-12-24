@@ -328,11 +328,17 @@ fn frame_of(el: &Element) -> Option<Rect> {
     Some(screens::rect_of(p.x, p.y, s.width, s.height))
 }
 
-/// Where the window is, or, for one lattice moved off-screen, where it will be shown again.
+/// Where the window is, or is on its way to under the animation's cover, or, for one lattice
+/// moved off-screen, where it will be shown again.
 pub fn frame_rect(id: WindowId) -> Option<Rect> {
     if let Some(p) = lock(&HIDDEN).get(&id) {
         return Some(p.home);
     }
+    mover::heading(id).or_else(|| frame_now(id))
+}
+
+/// Where the window is this moment, as its app has it.
+pub(super) fn frame_now(id: WindowId) -> Option<Rect> {
     frame_of(&el(id)?)
 }
 
@@ -426,8 +432,9 @@ fn set_frame(el: &Element, pid: i32, r: Rect) {
     let size = || el.set_size("AXSize", CGSize { width: points(r.w), height: points(r.h) });
     let now = frame_of(el);
     let sizes = now.is_none_or(|n| (n.w, n.h) != (r.w, r.h));
-    if sizes {
-        size();
+    if sizes && size() == kAXErrorCannotComplete {
+        // Hung: each further question would take as long to go unanswered.
+        return;
     }
     if now.is_none_or(|n| (n.x, n.y) != (r.x, r.y)) {
         el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
@@ -457,6 +464,7 @@ const ANSWER_MAX: Duration = Duration::from_millis(150);
 
 /// `took` as part of what's expected of `pid`: the last few count, the last one most.
 fn note_answer(pid: i32, took: Duration) {
+    let took = took.min(ANSWER_MAX);
     let mut answers = lock(&ANSWERS);
     let known = answers.entry(pid).or_insert(took);
     *known = (*known + took) / 2;
@@ -616,7 +624,7 @@ fn tolerance() -> i32 {
 
 /// Moves a window off-screen (see the module comment).
 pub fn hide(id: WindowId) {
-    mover::release(id);
+    let headed = mover::release(id);
     let Some((el, pid)) = entry(id) else { return };
     if lock(&HIDDEN).contains_key(&id) {
         return;
@@ -625,7 +633,7 @@ pub fn hide(id: WindowId) {
     // One the last lattice parked is out of sight already, and it said where it goes.
     let handed = lock(&HANDED).remove(&id);
     let now = server_frame(id).or_else(|| frame_of(&el));
-    let Some(home) = handed.or(now) else { return };
+    let Some(home) = handed.or(headed).or(now) else { return };
     // Never shown back off-screen: one already out of sight (its app put it there, or it's
     // still sliding) comes back on its monitor.
     let home = onto_screen(home);

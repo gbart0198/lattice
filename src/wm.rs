@@ -520,6 +520,7 @@ impl Wm {
         let Some(w) = self.windows.remove(&hwnd) else { return };
         log::info!("unmanage {hwnd:#x} '{}'", w.title);
         self.anim.cancel(hwnd, false);
+        self.anim.forget(hwnd);
         self.pending_hide.remove(&hwnd);
         self.pending_show.remove(&hwnd);
         // A window lattice stops managing is never left hidden: one still open (macOS can lose
@@ -562,6 +563,7 @@ impl Wm {
             // Mid-animation it's transparent: it stays so until the hide lands, so it never
             // flashes up where it is.
             self.anim.cancel(hwnd, true);
+            self.anim.forget(hwnd);
             self.hidden.insert(hwnd, Instant::now());
             if win::is_visible(hwnd) {
                 *self.pending_hide.entry(hwnd).or_default() += 1;
@@ -1212,6 +1214,10 @@ impl Wm {
     // Commands
 
     pub fn command(&mut self, cmd: Command) {
+        // Anything else goes by where the windows are.
+        if !matches!(cmd, Command::ResizeDir(..)) {
+            self.settle_resize();
+        }
         log::debug!("command {cmd:?}");
         self.border_dirty = true;
         self.events_dirty = true;
@@ -1855,6 +1861,9 @@ impl Wm {
         // next real change.
         if !matches!(ev, Event::Location(_) | Event::NameChange(_)) {
             self.state_dirty = true;
+        }
+        if matches!(ev, Event::Show(_) | Event::Hide(_) | Event::Destroy(_) | Event::Foreground(_)) {
+            self.anim.look_again();
         }
         match ev {
             Event::Show(h) => {

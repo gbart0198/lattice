@@ -46,6 +46,9 @@ const COVER_MARGIN: i32 = 24;
 /// this long; the glides start without it, a little late.
 const COVER_WAIT: Duration = Duration::from_millis(250);
 
+/// How long quitting waits for windows still on their way.
+const QUIT_WAIT: Duration = Duration::from_millis(600);
+
 /// A window's card, as the WM thread knows it.
 struct Card {
     window: WindowId,
@@ -75,6 +78,8 @@ pub struct Native {
     outlined: Option<Thumb>,
     /// What's covered now, a rect per monitor.
     covered: Vec<Rect>,
+    /// Windows came or went since the cover's pictures were taken.
+    stale: bool,
 }
 
 impl Backend for Native {
@@ -127,11 +132,25 @@ impl Backend for Native {
     }
 
     fn idle(&mut self) {
-        self.cards.clear();
         self.batch = Batch::default();
-        (self.outline, self.outlined) = (None, None);
-        self.covered.clear();
-        main_async(|_| stage::clear());
+        // Called for good measure too, with nothing up.
+        if !self.covered.is_empty() {
+            self.uncover();
+        }
+    }
+
+    fn forget(&mut self, h: WindowId) {
+        let its: Vec<Thumb> = self.cards.iter().filter(|(_, c)| c.window == h).map(|(t, _)| *t).collect();
+        its.into_iter().for_each(|t| self.drop_preview(t));
+    }
+
+    fn look_again(&mut self) {
+        self.stale = true;
+    }
+
+    fn finish(&mut self) {
+        mover::finish(QUIT_WAIT);
+        win::restore_all_enhanced();
     }
 
     fn is_visible(&self, h: WindowId) -> bool {
@@ -165,7 +184,8 @@ impl Backend for Native {
         let spots: Vec<Rect> = self.cards.values().flat_map(|c| c.spots.iter().copied()).collect();
         let reach: Vec<Rect> = screens::cached().iter().filter_map(|m| reach(&spots, m.rect, margin)).collect();
         let enough = reach.iter().all(|r| self.covered.iter().any(|c| intersection(*c, *r) == Some(*r)));
-        if self.batch.new.is_empty() && enough {
+        let stale = std::mem::take(&mut self.stale);
+        if reach.is_empty() || self.batch.new.is_empty() && enough && !stale {
             return;
         }
         self.covered = reach;
@@ -187,6 +207,13 @@ impl Backend for Native {
     fn commit(&mut self) {
         let b = std::mem::take(&mut self.batch);
         let outline = self.outline;
+        if self.cards.is_empty() {
+            // Every window it was for has gone elsewhere (another workspace, say).
+            if !self.covered.is_empty() {
+                self.uncover();
+            }
+            return;
+        }
         if b.glides.is_empty() && b.gone.is_empty() && b.raised.is_empty() && self.outlined == outline {
             return;
         }
@@ -204,6 +231,16 @@ impl Backend for Native {
 }
 
 impl Native {
+    /// Takes the cover down: fading into the windows that landed, which look the same, or at
+    /// once when none did and it's a picture of how things were.
+    fn uncover(&mut self) {
+        let landed = !self.cards.is_empty();
+        self.cards.clear();
+        self.covered.clear();
+        (self.outline, self.outlined, self.stale) = (None, None, false);
+        main_async(move |_| stage::clear(landed));
+    }
+
     /// Pictures of everything the cover needs: what's behind the cards, what stands among and in
     /// front of them, and each new card's window as it is on screen now.
     fn photograph(&self) -> stage::Scene {
