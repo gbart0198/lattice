@@ -36,6 +36,7 @@ fails otherwise. A new OS call needs a function in both back ends.
 | The bar | `bar.rs`, fed by `Wm::publish` |
 | Launcher | `launcher/`: `mod.rs` entry, `ui.rs` view, `platform/windows/system.rs` app catalog and launching, `rank.rs` scoring, `files.rs` + `os_search.rs` (the OS's search: Everything, Spotlight) + `index.rs` file search, `window_search.rs` window search, `commands.rs` + `platform/windows/control.rs` command mode |
 | Settings window | `settings/` (separate process, `--settings`; edits config.toml with `toml_edit`); the Setups tab in `settings/setups/` (`model.rs` state, `canvas.rs` canvas and drags, `view.rs` pages, `catalog.rs` the add picker's programs, `io.rs` save/capture/restore, `samples.rs` `--scene setups*` data) |
+| macOS's look | `mac/` (`mod.rs` colours and type following the system, `form.rs` a settings pane's rows and controls, `keys.rs` shortcuts in ⌥⇧ and words, `stage.rs` the miniature desktop); its settings window in `settings/mac/` (same `S`, saves by itself), its welcome window in `tour/mac/` |
 | Tour, focus border, updates | `tour/` (asks lattice through `platform/windows/control.rs`), `border.rs` + `platform/windows/border.rs`, `update.rs` + `update_toast.rs` |
 | CLI entry for terminals | `bin/lattice-console.rs` (builds `lattice.com`) |
 | Installers and releases | `installer/build.ps1` + `lattice.iss` (Windows setup exe); `installer/macos/build.sh` + `Info.plist` (lattice.app in a .dmg; the icon comes from `build.rs`); `.github/workflows/release.yml` builds the Windows one on a `v*` tag, the macOS one only when run by hand with `macos` ticked |
@@ -143,7 +144,13 @@ without moving anything. The CLI is the same binary (`target/debug/lattice msg �
 over `$TMPDIR/lattice.sock`. Quit the clean way with `lattice msg quit`, which moves every
 window on a hidden workspace back on screen; `kill -9` simulates a crash, and the next start
 brings those windows back from `hidden.txt`. Config and log are in `~/.config/lattice`.
-Running it moves the user's windows: ask first, as on Windows. For test windows use apps that
+Running it moves the user's windows: ask first, as on Windows. Pictures and videos need no
+desktop: `target/debug/lattice --settings --scene bar --theme light --snap out.png`, the same with
+`--tour` (scenes `hello`, `permission`, `layout`, `workspaces`, `launcher`, `ready`),
+`--launcher-preview --scene typing`, `--bar-preview` and `--update-preview`; `--script s.json
+--video out.mp4` plays one through (set `LATTICE_CONFIG` to a scratch copy). Hiding and showing
+windows is checked on one real window by the ignored test `live_window_hides_and_shows_in_one_move`
+(`platform/macos/win.rs`); the screen has to be unlocked. For test windows use apps that
 don't reopen the user's documents (Chess, Calculator floats), not TextEdit or Preview.
 
 ### What the CLI can't reach

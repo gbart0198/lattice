@@ -175,6 +175,9 @@ fn mini_screens(setup: &SetupEdit, s: &S, p: &P) -> El {
 }
 
 fn key_caps(chord: &str, p: &P) -> El {
+    if let Some(l) = &p.mac {
+        return crate::mac::keys::chord(l, chord, crate::mac::keys::Size::Small);
+    }
     chord.split('+').map(str::trim).filter(|k| !k.is_empty()).fold(row().gap(3.0).center_y(), |r, k| {
         let label = match k.to_ascii_lowercase().as_str() {
             "super" | "win" | "mod4" | "meta" => "Win".to_string(),
@@ -219,13 +222,16 @@ fn header(s: &S, p: &P, i: usize) -> El {
         .build(&k);
     let key_text = setup.key.text.trim();
     let key_err = (!key_text.is_empty()).then(|| config::parse_chord(key_text).err()).flatten();
-    let key = TextInput::new(&setup.key)
+    let key = if p.mac.is_some() {
+        crate::settings::mac::setup_key(s, p, i)
+    } else { TextInput::new(&setup.key)
         .label("Shortcut")
         .placeholder("Shortcut")
         .width(Some(150.0))
         .invalid(key_err.is_some())
         .on_edit(move |s: &mut S| &mut s.ed.list[i].key)
-        .build(&k);
+        .build(&k)
+    };
     let apply_name = name_text.clone();
     let apply = Button::new("Apply")
         .variant(ButtonVariant::Outline)
@@ -238,7 +244,8 @@ fn header(s: &S, p: &P, i: usize) -> El {
             if i < s.ed.list.len() {
                 let gone = s.ed.list.remove(i);
                 s.ed.close();
-                s.status = format!("Deleted \u{201c}{}\u{201d}; Save to keep the change. Its apps stay open.", gone.name.text.trim());
+                let keep = if cfg!(target_os = "macos") { "." } else { "; Save to keep the change." };
+                s.status = format!("Deleted \u{201c}{}\u{201d}{keep} Its apps stay open.", gone.name.text.trim());
                 s.status_ok = true;
             }
         })
@@ -406,10 +413,11 @@ fn monitor_bar(s: &S, p: &P) -> El {
 pub(super) fn remove_monitor(s: &mut S) {
     let m = s.ed.mon;
     let gone = s.ed.remove_monitor();
+    let undo = if cfg!(target_os = "macos") { "" } else { " Close without saving to undo." };
     s.status = match gone {
         0 => format!("Removed monitor {}.", m + 1),
-        1 => format!("Removed monitor {} and its app. Close without saving to undo.", m + 1),
-        g => format!("Removed monitor {} and its {g} apps. Close without saving to undo.", m + 1),
+        1 => format!("Removed monitor {} and its app.{undo}", m + 1),
+        g => format!("Removed monitor {} and its {g} apps.{undo}", m + 1),
     };
     s.status_ok = true;
 }
@@ -511,7 +519,7 @@ fn mini_thumb(th: &setups::Thumb, bw: f32, bh: f32, p: &P) -> El {
             el().absolute(ox + r[0] * w + 1.0, oy + r[1] * h + 1.0)
                 .size((r[2] * w - 2.0).max(2.0), (r[3] * h - 2.0).max(2.0))
                 .radius(1.5)
-                .fill(color(i).alpha(0.75)),
+                .fill(if p.mac.is_some() { p.ink().alpha(if i == 0 { 0.42 } else { 0.22 }) } else { color(i).alpha(0.75) }),
         );
     }
     out
@@ -551,19 +559,19 @@ fn ws_cards(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
                 })
                 .h(48.0)
                 .px(10.0)
-                .gap(10.0)
+                .gap(if p.mac.is_some() { 8.0 } else { 10.0 })
                 .center_y()
                 .radius(9.0)
                 .fill(if on { p.accent.alpha(0.14) } else { p.t.bg })
                 .hover(if on { p.accent.alpha(0.18) } else { p.t.text.alpha(0.05) })
                 .border(if on { 1.5 } else { p.hair }, if on { p.accent } else { p.t.card_border })
-                .child(mini_thumb(&ws_thumb(&s.ed, setup, n, &d), 52.0, 30.0, p))
+                .child(mini_thumb(&ws_thumb(&s.ed, setup, n, &d), if p.mac.is_some() { 40.0 } else { 52.0 }, if p.mac.is_some() { 26.0 } else { 30.0 }, p))
                 .child(
                     col()
                         .gap(1.0)
                         // Fixed, so three cards and "Add workspace" share a row; the names
                         // are all on the canvas below.
-                        .w(90.0)
+                        .w(if p.mac.is_some() { 80.0 } else { 90.0 })
                         .child(text(format!("Workspace {n}")).font(TextStyle::new(12.5, 650.0)).color(if on { p.t.text } else { p.t.text.alpha(0.85) }).truncate())
                         .child(small(&contents, p.t.text_secondary).truncate()),
                 ),
@@ -572,7 +580,10 @@ fn ws_cards(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
     let free: Vec<usize> = (1..=max).filter(|n| !cards.contains(n)).collect();
     if !free.is_empty() {
         let options: Vec<ComboboxOption> = free.iter().map(|n| ComboboxOption::new(n.to_string(), format!("Workspace {n}"))).collect();
-        let trigger = row()
+        let trigger = if p.mac.is_some() {
+            row().size(40.0, 48.0).center().radius(9.0).border(p.hair, p.t.card_border).hover(p.t.text.alpha(0.05)).cursor(Cursor::Pointer).child(icon(&PLUS, 14.0).color(p.t.text_secondary))
+        } else {
+            row()
             .h(48.0)
             .px(12.0)
             .gap(6.0)
@@ -582,7 +593,8 @@ fn ws_cards(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
             .hover(p.t.text.alpha(0.05))
             .cursor(Cursor::Pointer)
             .child(text("+").font(TextStyle::new(16.0, 500.0)).color(p.t.text_secondary))
-            .child(text("Add workspace").font(TextStyle::new(12.5, 600.0)).color(p.t.text_secondary));
+            .child(text("Add workspace").font(TextStyle::new(12.5, 600.0)).color(p.t.text_secondary))
+        };
         strip = strip.child(
             Combobox::new("setup-add-ws", &s.ed.ws_picker, &options, |s: &mut S| &mut s.ed.ws_picker)
                 .label("Add workspace")
@@ -633,15 +645,16 @@ fn inspector(s: &S, p: &P) -> El {
     let app = &s.ed.list[si].workspaces[wi].apps[t];
     let exe_text = app.exe.text.trim();
     let initial = setups::app_label(exe_text).chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let badge = el()
+    let mac_icon = p.mac.as_ref().and_then(|_| s.mac.app_icons.icon(exe_text, 32.0));
+    let badge = mac_icon.unwrap_or_else(|| el()
         .size(32.0, 32.0)
         .radius(9.0)
         .fill(color(t))
         .center()
-        .child(text(initial).font(TextStyle::new(15.0, 750.0)).color(crate::bar::color("#11111b", Color::BLACK)));
+        .child(text(initial).font(TextStyle::new(15.0, 750.0)).color(crate::bar::color("#11111b", Color::BLACK))));
     let exe = TextInput::new(&app.exe)
         .label("Program")
-        .placeholder("Code.exe")
+        .placeholder(if cfg!(target_os = "macos") { "Safari" } else { "Code.exe" })
         .width(None)
         .invalid(exe_text.is_empty() || crate::settings::bad_exe(&app.exe.text))
         .on_edit(move |s: &mut S| &mut s.ed.list[si].workspaces[wi].apps[t].exe)

@@ -29,6 +29,8 @@ pub(super) const KIND_TOUR_STATUS: usize = 0x4C54_5453; // "LTTS"
 pub(super) const KIND_TOUR_RECT: usize = 0x4C54_5452; // "LTTR"
 pub(super) const KIND_RELOAD: usize = 0x4C54_524C; // "LTRL"
 pub(super) const KIND_QUIT: usize = 0x4C54_5154; // "LTQT"
+pub(super) const KIND_APPLY: usize = 0x4C54_4150; // "LTAP"
+pub(super) const KIND_HAND_OVER: usize = 0x4C54_484F; // "LTHO"
 
 /// Replies, events and answers bigger than this are refused as garbage.
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -109,6 +111,8 @@ fn serve_peer(id: Peer, mut reader: UnixStream) {
             KIND_RELOAD => crate::shared::send_command(crate::config::Command::Reload),
             // The clean way out, as closing the control window is on Windows.
             KIND_QUIT => crate::shared::send_command(crate::config::Command::Quit),
+            KIND_APPLY => crate::shared::send_command(crate::config::Command::Apply),
+            KIND_HAND_OVER => crate::shared::send_command(crate::config::Command::HandOver),
             other => log::warn!("ipc: unknown message kind {other:#x}"),
         }
     }

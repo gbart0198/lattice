@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::ffi::*;
@@ -55,6 +55,12 @@ impl Border {
             }
             return;
         };
+        // The accent colour it may follow can change while lattice runs.
+        let rgb = frame_rgb(&self.cfg);
+        if rgb != self.rgb {
+            self.rgb = rgb;
+            self.painted = None;
+        }
         let g = Geometry::new(&self.cfg, scale);
         let m = g.margin;
         let outer = Rect::new(frame.x - m, frame.y - m, frame.w + 2 * m, frame.h + 2 * m);
@@ -109,6 +115,8 @@ fn create(mtm: MainThreadMarker) -> Overlay {
     window.setIgnoresMouseEvents(true);
     window.setHasShadow(false);
     window.setLevel(LEVEL);
+    // Up and gone at once: AppKit would otherwise pick a way for it to appear.
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.setCollectionBehavior(NSWindowCollectionBehavior(ON_EVERY_SPACE));
     let view = window.contentView().expect("a window has a content view");
     view.setWantsLayer(true);

@@ -240,7 +240,8 @@ pub(crate) fn poll(s: &mut S) -> bool {
                 s.ed.list.push(setup);
                 let i = s.ed.list.len() - 1;
                 s.ed.select(i);
-                s.status = format!("Saved what's open as \u{201c}{name}\u{201d}; Save to keep it.");
+                let keep = if cfg!(target_os = "macos") { "." } else { "; Save to keep it." };
+                s.status = format!("Saved what's open as \u{201c}{name}\u{201d}{keep}");
                 s.status_ok = true;
             }
             Err(e) => {

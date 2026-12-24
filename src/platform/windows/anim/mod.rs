@@ -12,3 +12,8 @@ pub type Native = dwm::Dwm;
 pub fn wait_frame() -> bool {
     unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok()
 }
+
+/// The compositor slides live previews of both workspaces, however heavy the apps are.
+pub fn slides_workspaces() -> bool {
+    true
+}

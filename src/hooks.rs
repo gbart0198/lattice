@@ -93,6 +93,7 @@ pub fn run(cfg: Config) {
     let sources = os::install();
 
     let mut wm = Wm::new(cfg);
+    shared::finish_resume();
     wm.start_events();
     log::info!("lattice running");
 

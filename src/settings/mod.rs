@@ -3,6 +3,9 @@
 //!
 //! It runs as its own process. Lattice never manages lattice.exe windows, so this one floats
 //! above everything, untiled, and stays on screen across workspace switches.
+//!
+//! The state, the file format and saving are here, the same on every OS. So is Windows's view;
+//! macOS has its own (`mac`), which saves by itself as you change things (`Auto`).
 
 use rune::tok::{radius, space, type_};
 use rune::{App, AppSpec, Color, ColorScheme, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, WindowOptions, col, el, row, text};
@@ -13,6 +16,7 @@ use crate::config::{self, Config};
 use crate::update;
 use crate::platform::win;
 
+mod mac;
 mod setups;
 
 const TITLE: &str = "lattice settings";
@@ -168,6 +172,8 @@ struct S {
     restart_needed: bool,
     /// Bar + border values as last saved, to tell when a restart is needed.
     saved_ui: String,
+    /// What only the macOS window keeps.
+    mac: mac::Extra,
 }
 
 fn idx(list: &[&str], v: &str) -> usize {
@@ -301,22 +307,31 @@ fn init() -> S {
         status_ok: true,
         restart_needed: false,
         saved_ui: String::new(),
+        mac: mac::Extra::default(),
     };
     s.saved_ui = ui_fingerprint(&s);
+    mac::watch(&mut s);
     s
 }
 
 /// Everything that only takes effect after a lattice restart (bar + border).
 fn ui_fingerprint(s: &S) -> String {
+    format!("{}|{}", bar_fingerprint(s), border_fingerprint(s))
+}
+
+fn border_fingerprint(s: &S) -> String {
+    format!("{}{}{}{}{}{}", s.border_enabled, s.border_width, s.border_radius, s.border_color.text, s.glow, s.glow_opacity)
+}
+
+fn bar_fingerprint(s: &S) -> String {
     format!(
-        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}|{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
         s.font,
         s.bar_enabled, s.bar_style, s.bar_position, s.pill_position, s.bar_width, s.bar_align, s.bar_margin,
         s.pill_align, s.pill_margin, s.pill_gap, s.bar_height, s.font_size, s.clock_format.text, s.show_title,
         s.show_cpu,
         s.show_memory, s.show_battery, s.show_empty, s.app_display, s.background.text, s.foreground.text,
-        s.muted.text, s.accent.text, s.occupied.text, s.glass, s.glass_opacity, s.glass_opacity_set,
-        s.border_enabled, s.border_width, s.border_radius, s.border_color.text, s.glow, s.glow_opacity
+        s.muted.text, s.accent.text, s.occupied.text, s.glass, s.glass_opacity, s.glass_opacity_set
     )
 }
 
@@ -537,7 +552,8 @@ fn round2(v: f32) -> f64 {
     ((v as f64) * 100.0).round() / 100.0
 }
 
-fn save(s: &mut S) -> Result<String, String> {
+/// config.toml with the window's values in it, or why they can't be saved.
+fn document(s: &S) -> Result<String, String> {
     for c in [&s.background, &s.foreground, &s.muted, &s.accent, &s.occupied, &s.border_color] {
         if !valid_hex(&c.text) {
             return Err(format!("'{}' isn't a colour like #89b4fa", c.text.trim()));
@@ -653,6 +669,12 @@ fn save(s: &mut S) -> Result<String, String> {
     // Make sure what we write is a config lattice accepts before touching the file.
     let out = doc.to_string();
     toml::from_str::<Config>(&out).map_err(|e| format!("Not saved: {e}"))?;
+    Ok(out)
+}
+
+fn save(s: &mut S) -> Result<String, String> {
+    let out = document(s)?;
+    let path = config::config_path();
     std::fs::write(&path, out).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
 
     let reloaded = notify_reload();
@@ -672,14 +694,15 @@ fn save(s: &mut S) -> Result<String, String> {
 // Talking to the running lattice (`platform::control`)
 
 fn notify_reload() -> bool {
-    crate::platform::control::find().is_some_and(|l| l.reload())
+    crate::platform::control::find().is_some_and(|l| if cfg!(target_os = "macos") { l.apply() } else { l.reload() })
 }
 
-/// Quits the running lattice the clean way (restores hidden windows) and starts it again.
+/// Restarts the running lattice. On macOS windows on hidden workspaces stay where they are for
+/// the new one to take over; on Windows they're shown and hidden again.
 fn restart_lattice() -> Result<(), String> {
     use crate::platform::control;
     if let Some(lattice) = control::find() {
-        lattice.quit();
+        lattice.hand_over();
         let start = std::time::Instant::now();
         while control::find().is_some() && start.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -687,9 +710,12 @@ fn restart_lattice() -> Result<(), String> {
         // The process lingers a moment after its window goes; let its single-instance lock go.
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    started.map(|_| ()).map_err(|e| {
+        // Nobody to take the parked windows over: bring them back.
+        crate::shared::recover_hidden_from_last_run();
+        e.to_string()
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -699,16 +725,38 @@ struct P {
     t: rune::tok::Theme,
     accent: Color,
     hair: f32,
+    kit: Kit,
+    /// The macOS look, in its window.
+    mac: Option<crate::mac::Look>,
+}
+
+impl P {
+    fn windows(hair: f32) -> P {
+        let accent = crate::bar::color("#89b4fa", Color::WHITE);
+        let mut kit = Kit::neutral(true);
+        kit.c.bg_accent = accent;
+        kit.c.border_focus = accent;
+        P { t: rune::tok::theme(true), accent, hair, kit, mac: None }
+    }
+
+    fn mac(l: &crate::mac::Look) -> P {
+        P { t: l.tokens(), accent: l.accent, hair: l.hair, kit: l.kit.clone(), mac: Some(l.clone()) }
+    }
+
+    /// What's drawn on the background: black by day, white by night.
+    fn ink(&self) -> Color {
+        if self.kit.dark { Color::WHITE } else { Color::BLACK }
+    }
 }
 
 fn kit(p: &P) -> Kit {
-    let mut k = Kit::neutral(true);
-    k.c.bg_accent = p.accent;
-    k.c.border_focus = p.accent;
-    k
+    p.kit.clone()
 }
 
 fn section(p: &P, key: &str, title: &str, rows: Vec<El>) -> El {
+    if let Some(l) = &p.mac {
+        return if title.is_empty() { crate::mac::form::group(l, key, rows) } else { crate::mac::form::section(l, key, title, None, rows) };
+    }
     let n = rows.len();
     let mut card = col()
         .key("card")
@@ -1292,7 +1340,7 @@ const DEFAULT_FONT_ID: &str = "__default__";
 fn font_row(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
     let k = kit(p);
     let current_id = if s.font.is_empty() { DEFAULT_FONT_ID } else { s.font.as_str() };
-    let default_label = "Default (Inter)";
+    let default_label = if cfg!(target_os = "macos") { "System" } else { "Default (Inter)" };
     let options = if s.font_picker.is_open() {
         let mut opts = vec![rune_kit::ComboboxOption::new(DEFAULT_FONT_ID, default_label)];
         for fam in rune::text::installed_families() {
@@ -1327,11 +1375,18 @@ fn open_config_button(p: &P) -> El {
 
 fn open_config_file() {
     let path = config::config_path();
-    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+    if cfg!(target_os = "macos") {
+        crate::platform::process::open_file(&path);
+    } else {
+        let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+    }
 }
 
 fn view(s: &S, cx: &mut Cx<S>) -> El {
-    let p = P { t: rune::tok::theme(true), accent: crate::bar::color("#89b4fa", Color::WHITE), hair: 1.0 / cx.env().scale };
+    if cfg!(target_os = "macos") {
+        return mac::view(s, cx);
+    }
+    let p = P::windows(1.0 / cx.env().scale);
     let k = kit(&p);
     let header = row()
         .key("header")
@@ -1446,21 +1501,28 @@ pub fn run() {
     std::mem::forget(guard);
 
     // Centre on the primary monitor's work area.
-    let (lw, lh) = (760.0_f32, 700.0_f32);
+    let on_mac = cfg!(target_os = "macos");
+    let (lw, lh) = if on_mac { mac::SIZE } else { (760.0_f32, 700.0_f32) };
     let monitors = win::monitors();
     let primary = monitors.iter().find(|m| m.primary).or(monitors.first());
     let position = primary.map(|m| {
         let (pw, ph) = ((lw * m.scale) as i32, (lh * m.scale) as i32);
         (m.work.x + (m.work.w - pw).max(0) / 2, m.work.y + (m.work.h - ph).max(0) / 2)
     });
-    App::new(AppSpec {
-        setup: Some(setup),
-        poll: Some(poll),
-        min_size: Some((560.0, 420.0)),
+    let app = App::new(AppSpec {
+        setup: Some(if on_mac { mac::setup } else { setup }),
+        poll: Some(if on_mac { mac::poll } else { poll }),
+        on_key: if on_mac { Some(mac::on_key) } else { None },
+        families: if on_mac { crate::mac::FAMILIES } else { ("Inter", "ui-monospace") },
+        min_size: Some(if on_mac { mac::MIN } else { (560.0, 420.0) }),
         // For headless previews: `--snap x.png --scene bar`.
         scenes: &[
             ("apps", |s: &mut S| {
                 s.tab = 1;
+                if cfg!(target_os = "macos") {
+                    mac::sample_apps(s);
+                    return;
+                }
                 s.apps.push(Assign { id: 9000, origin: None, program: TextEdit::new("Discord.exe"), title: TextEdit::new(""), ws: 3 });
                 s.ignores.push(Ignore { id: 9001, origin: None, program: TextEdit::new(r"C:\Users\me\dev\*"), title: TextEdit::new("") });
             }),
@@ -1534,6 +1596,10 @@ pub fn run() {
                 s.ed.sel = None;
             }),
             ("bar", |s: &mut S| s.tab = 3),
+            ("general-more", |s: &mut S| mac::sample_open(s, 0, "general")),
+            ("indicator-more", |s: &mut S| mac::sample_open(s, 3, "indicator")),
+            ("colours-more", |s: &mut S| mac::sample_open(s, 3, "colours")),
+            ("keybinds-more", |s: &mut S| mac::sample_open(s, 5, "shortcuts")),
             ("border", |s: &mut S| s.tab = 4),
             ("keybinds", |s: &mut S| s.tab = 5),
             ("keybinds-help", |s: &mut S| {
@@ -1554,8 +1620,17 @@ pub fn run() {
             }),
         ],
         ..AppSpec::new(TITLE, (lw, lh), init, view)
-    })
-        .window_options(WindowOptions { transparent: glass, always_on_top: true, position, ..Default::default() })
+    });
+    if on_mac {
+        // An ordinary Mac window: the view draws the titlebar under the traffic lights, the
+        // sidebar is the system's material, and it stacks like any other app's.
+        app.window_options(WindowOptions { transparent: true, position, ..Default::default() })
+            .titlebar(rune::Titlebar::new(mac::TITLEBAR).traffic_lights(20.0, 21.0))
+            .on_close(mac::on_close)
+            .run();
+        return;
+    }
+    app.window_options(WindowOptions { transparent: glass, always_on_top: true, position, ..Default::default() })
         .on_window(move |w| {
             // Windows: the Acrylic backdrop behind the whole window; the view's translucent fill
             // tints it.

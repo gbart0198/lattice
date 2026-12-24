@@ -87,3 +87,21 @@ pub fn open_file(path: &Path) {
         log::error!("open {}: {e}", path.display());
     }
 }
+
+/// Whether macOS lets lattice move windows and hear its shortcuts (Accessibility).
+pub fn may_control_windows() -> bool {
+    super::ax::trusted(false)
+}
+
+/// Asks for it: macOS's own question the first time (which also puts lattice in the list), the
+/// list itself after that.
+pub fn ask_to_control_windows(again: bool) {
+    if !again {
+        super::ax::trusted(true);
+        return;
+    }
+    let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    if let Err(e) = Command::new("open").arg(pane).spawn() {
+        log::error!("open {pane}: {e}");
+    }
+}

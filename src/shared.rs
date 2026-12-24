@@ -156,6 +156,9 @@ pub fn restore_hidden() {
     }
     drop(g);
     let _ = std::fs::remove_file(faded_path());
+    if HANDING_OVER.load(Ordering::SeqCst) {
+        return;
+    }
     let mut g = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(set) = g.take() {
         for hwnd in set {
@@ -204,6 +207,75 @@ fn parse_faded(line: &str) -> Option<(WindowId, u32, win::Faded)> {
     let hwnd = isize::from_str_radix(p.next()?, 16).ok()?;
     let pid = p.next()?.parse().ok()?;
     Some((hwnd, pid, win::Faded::decode(p)?))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Restarting without the windows on hidden workspaces flying back on screen and away again: the
+// lattice quitting leaves them parked and says where each one goes (`hand_over`), and the one
+// starting in its place takes them as they are (`resume`). `hidden.txt` stays as it is
+// throughout, so if the new one never comes up, `lattice --restore` or the next start still
+// brings them back.
+
+/// This lattice is quitting for another: `restore_hidden` leaves hidden windows alone.
+static HANDING_OVER: AtomicBool = AtomicBool::new(false);
+/// How old a handover may be: a restart takes a second or two.
+const HANDOVER_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn handover_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("handover.txt")
+}
+
+/// One "hwnd pid x y w h" line per parked window.
+fn handover_text(windows: &[(WindowId, crate::layout::Rect)], pid: impl Fn(WindowId) -> u32) -> String {
+    windows.iter().map(|(h, r)| format!("{h:x} {} {} {} {} {}\n", pid(*h), r.x, r.y, r.w, r.h)).collect()
+}
+
+fn parse_handover(line: &str) -> Option<(WindowId, u32, crate::layout::Rect)> {
+    let mut p = line.split_whitespace();
+    let hwnd = isize::from_str_radix(p.next()?, 16).ok()?;
+    let pid = p.next()?.parse().ok()?;
+    let mut n = p.map(|f| f.parse::<i32>().ok());
+    Some((hwnd, pid, crate::layout::Rect::new(n.next()??, n.next()??, n.next()??, n.next()??)))
+}
+
+/// Leaves the parked windows to the next lattice. When that can't be written down they're
+/// restored as on any other exit.
+pub fn hand_over() {
+    flush_hidden();
+    match std::fs::write(handover_path(), handover_text(&win::parked(), win::pid)) {
+        Ok(()) => HANDING_OVER.store(true, Ordering::SeqCst),
+        Err(e) => log::warn!("couldn't hand windows over: {e}"),
+    }
+}
+
+/// Whether the parked windows have been left to the next lattice.
+pub fn handing_over() -> bool {
+    HANDING_OVER.load(Ordering::SeqCst)
+}
+
+/// At startup: takes over the windows the last lattice left parked. False when there's no
+/// handover (or a stale one, or lattice may not move windows): then what's hidden is recovered.
+pub fn resume() -> bool {
+    let path = handover_path();
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < HANDOVER_FRESH));
+    let text = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    let Some(text) = text.ok().filter(|_| fresh) else { return false };
+    let windows: Vec<_> = text.lines().filter_map(parse_handover).filter(|(h, pid, _)| win::is_window(*h) && win::pid(*h) == *pid).collect();
+    let taken = windows.iter().all(|(h, _, home)| win::take_over(*h, *home));
+    if taken {
+        log::info!("took over {} parked window(s) from the last lattice", windows.len());
+    }
+    taken
+}
+
+/// Once the windows are back on their workspaces: any left over from the handover goes back on
+/// screen.
+pub fn finish_resume() {
+    for h in win::unclaimed() {
+        log::info!("{h:#x} was handed over but has no workspace; showing it");
+        win::show(h);
+    }
 }
 
 /// Called at startup: shows windows a previous lattice hid and never got to restore.
@@ -372,4 +444,20 @@ pub fn tour_active() -> bool {
 /// The keyboard hook saw Escape while the tour ran.
 pub fn tour_escape() {
     TOUR_ESC.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Rect;
+
+    #[test]
+    fn a_handover_reads_back_as_written() {
+        let windows = [(0x1d6, Rect::new(-10, 68, 1500, 900)), (0x52, Rect::new(8, 8, 640, 480))];
+        let text = handover_text(&windows, |h| h as u32 + 1);
+        let back: Vec<_> = text.lines().filter_map(parse_handover).collect();
+        assert_eq!(back, [(0x1d6, 0x1d7, windows[0].1), (0x52, 0x53, windows[1].1)]);
+        assert_eq!(parse_handover("52 83 1 2 3"), None, "a line cut short");
+        assert_eq!(parse_handover(""), None);
+    }
 }

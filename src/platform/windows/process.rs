@@ -128,3 +128,10 @@ pub fn open_file(path: &Path) {
         log::error!("open {}: {e}", path.display());
     }
 }
+
+/// Windows lets any program move windows.
+pub fn may_control_windows() -> bool {
+    true
+}
+
+pub fn ask_to_control_windows(_again: bool) {}

@@ -416,6 +416,20 @@ pub fn hide(hwnd: Hwnd) {
     }
 }
 
+/// Windows hidden with `SW_HIDE` aren't handed to the next lattice (`control::hand_over`): it
+/// couldn't tell them from the ones apps hide themselves.
+pub fn parked() -> Vec<(Hwnd, Rect)> {
+    Vec::new()
+}
+
+pub fn take_over(_: Hwnd, _: Rect) -> bool {
+    false
+}
+
+pub fn unclaimed() -> Vec<Hwnd> {
+    Vec::new()
+}
+
 pub fn show(hwnd: Hwnd) {
     unsafe {
         let _ = ShowWindowAsync(h(hwnd), SW_SHOWNA);

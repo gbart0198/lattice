@@ -169,8 +169,14 @@ sudo ln -sf /Applications/lattice.app/Contents/MacOS/lattice /usr/local/bin/latt
 To build the disk image yourself, run `installer/macos/build.sh`. Or skip the app: build with
 `cargo build --release` and run `target/release/lattice`.
 
+- **Welcome.** The first start opens a welcome window: it gets the permission below, lets you
+  pick a layout, and has you try a workspace switch and the launcher on a miniature desktop.
+  Show it again with Option+Shift+/ or from Settings → General → More options.
+- **Look.** Settings, the bar, the pill and the launcher use the system font and follow your
+  light or dark appearance and accent colour. The colours under `[bar]` and the border's follow
+  it as long as they're left at their defaults; one you change is drawn as you wrote it.
 - **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
-  first start macOS asks you to allow it in System Settings → Privacy & Security →
+  first start the welcome window asks you to allow it in System Settings → Privacy & Security →
   Accessibility (for lattice.app, or for the terminal you start the binary from). lattice.app
   restarts by itself once you allow it; a binary started from a terminal needs starting
   again. The release build is signed ad hoc, so macOS drops this permission (and Screen
@@ -188,13 +194,15 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
   need those. A config written by an earlier version keeps its Command binds.
 - **Workspaces** are lattice's own, not macOS Spaces (which apps can't drive). A window on a
   hidden workspace is moved off-screen into a corner of its monitor, and moved back when you
-  switch to it. If lattice is killed, its next start brings those windows back.
+  switch to it, each in a single move with no animation. If lattice is killed, its next start
+  brings those windows back; restarting it from Settings leaves them where they are.
 - **Files**: the config is `~/.config/lattice/config.toml` (or `$XDG_CONFIG_HOME/lattice`), with
   the log beside it.
 - **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
   disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
-- **Animations** need the Screen Recording permission as well (they glide snapshots of the
-  windows). Without it, windows move instantly. Core Animation plays each glide, at the
+- **Animations** are for windows changing tiles; workspaces always switch at once. They need
+  the Screen Recording permission as well (they glide snapshots of the windows). Without it,
+  windows move instantly. Core Animation plays each glide, at the
   display's refresh rate. While a window glides, the real one waits out of sight in a corner,
   and a window that redraws mid-glide shows its new content only when it lands.
 - **Not there yet**: command mode's system commands. Only windows
@@ -216,6 +224,12 @@ floats above everything and is never tiled, with these tabs:
 
 Saving edits `config.toml` in place, keeping your comments, and applies immediately. Bar,
 border and `glass` changes take a restart, and offer a **Restart lattice** button.
+
+On macOS it's an ordinary Mac window with a sidebar (Command+1 to 5): **General**,
+**Appearance** (the pill or bar, the outline and glass, over a live preview), **Apps**,
+**Setups** and **Shortcuts**. Each shows what most people change; the rest is under **More
+options** and the like. There's no Save button: a change is written a moment after you make it,
+and workspaces keep their own layouts. Only changes to the pill or bar ask for a restart.
 
 Everything lives in `config.toml`, which is written on first run: `%APPDATA%\lattice\` on
 Windows, `~/.config/lattice/` on macOS, or wherever `LATTICE_CONFIG` points. Every option is
@@ -384,7 +398,7 @@ so use that as `run` with `exe = "Discord.exe"`.
 The bar shows your workspaces with the icons of the apps on each. Set `app_display` to
 `"names"` or `"both"` to show names instead of or as well as icons. Click a workspace to switch
 to it, and click the layout icon next to the CPU reading to cycle the layout. Choose its font
-with `font` (any installed family; empty means the built-in Inter) and its size with `font_size`.
+with `font` (any installed family; empty means the built-in Inter, or the system font on macOS) and its size with `font_size`.
 
 While a fullscreen app (a game, a video, a browser in F11) is in front on the primary monitor,
 the bar hides and stops redrawing, so it costs the game nothing. It comes back when you switch
@@ -428,8 +442,9 @@ Set **Animations** to fancy or fast in the settings window (or `enabled = true` 
 `[animations]`) and windows glide instead of jumping: when you move or swap them, go
 fullscreen and back, and when the others close up around a window you minimize (or make room
 when it comes back).
-Switching workspaces slides the old one off the top of every screen and the new one up from
-below; going to a lower workspace runs the other way. Two styles:
+On Windows, switching workspaces slides the old one off the top of every screen and the new one
+up from below; going to a lower workspace runs the other way. (On macOS they switch at once.)
+Two styles:
 
 - `style = "fancy"`: about a third of a second, settling with a slight overshoot, and
   workspaces cascade in one window after another.
@@ -446,6 +461,9 @@ already have; while nothing moves nothing exists, and with animations off nothin
 `fast` for that style) plays one over demo windows without touching your desktop.
 
 ### Guided tour
+
+(On Windows. macOS has a [welcome window](#macos-preview) instead, with the same marker, bind and
+`lattice --tour`.)
 
 The first time lattice starts, it dims the screen and walks you through it with a spotlight on
 the real thing: the bar, the workspace pills, the focused window, the layout button, the stats

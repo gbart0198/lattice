@@ -15,8 +15,7 @@ pub(super) static SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 pub(crate) fn sample(s: &mut S) {
     SAMPLE.store(true, Ordering::Relaxed);
-    let cfg: config::Config = toml::from_str(
-        r#"
+    let mut toml = r#"
         [[setup]]
         name = "Dev"
         key = "super+alt+1"
@@ -50,9 +49,26 @@ pub(crate) fn sample(s: &mut S) {
         number = 4
         layout = "monocle"
         apps = [{ exe = "WINWORD.EXE" }, { exe = "msedge.exe" }]
-        "#,
-    )
-    .expect("sample setups parse");
+        "#
+    .to_string();
+    if cfg!(target_os = "macos") {
+        // The same setups with apps every Mac has.
+        for (theirs, ours) in [
+            ("Code.exe", "Safari"),
+            ("WindowsTerminal.exe", "Terminal"),
+            ("Postman.exe", "Notes"),
+            ("msedge.exe", "Mail"),
+            ("Notion.exe", "Reminders"),
+            ("slack.exe", "Messages"),
+            ("Spotify.exe", "Music"),
+            ("Obsidian.exe", "Notes"),
+            ("Todoist.exe", "Reminders"),
+            ("WINWORD.EXE", "Notes"),
+        ] {
+            toml = toml.replace(theirs, ours);
+        }
+    }
+    let cfg: config::Config = toml::from_str(&toml).expect("sample setups parse");
     // Two monitors side by side, the left one primary (with the bar).
     let screens = vec![Screen { area: Rect::new(0, 30, 1920, 1010) }, Screen { area: Rect::new(1920, 0, 1920, 1040) }];
     let mut ed = Editor::load_on(&cfg, screens, 0);

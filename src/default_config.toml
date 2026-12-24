@@ -117,9 +117,10 @@ pill_gap = 6
 height = 30
 font_size = 13
 # Any installed font family, e.g. "Segoe UI", "SF Pro" or "JetBrains Mono". Empty uses the
-# built-in Inter. The settings window's Bar tab lists your fonts.
+# built-in Inter (the system font on macOS). The settings window lists your fonts.
 font = ""
-# Colours as "#rrggbb" or "#rrggbbaa". The defaults are Catppuccin Mocha.
+# Colours as "#rrggbb" or "#rrggbbaa". The defaults are Catppuccin Mocha. On macOS, while all
+# five are left at these defaults, lattice follows the system instead: light or dark.
 #   background - the bar          foreground - text and icons
 #   muted      - secondary text   accent     - the active workspace
 #   occupied   - workspaces that have windows
@@ -153,6 +154,7 @@ enabled = true
 # windows are rounder (about 10-16 px, depending on the app).
 width = 2
 radius = 8
+# On macOS this default means your Mac's accent colour; any other colour is drawn as written.
 color = "#89b4fa"
 # The glow around the line: its blur size in logical pixels (0 draws a flat line, up to 60)
 # and its strength (0-1).
@@ -164,7 +166,8 @@ glow_opacity = 0.55
 # =============================================================================================
 # Off by default. When on, windows glide instead of jumping: moving and swapping them, going
 # fullscreen and back, the others closing up around a window you minimize, and workspace
-# switches (the old one slides out, the new one slides in). Applies on reload, no restart.
+# switches (the old one slides out, the new one slides in; on macOS they switch at once,
+# whatever this says). Applies on reload, no restart.
 # How: on Windows the compositor glides live previews of the windows, and each real window
 # moves once, so heavy apps animate as smoothly as light ones. On macOS it glides snapshots,
 # which needs the Screen Recording permission; without it, windows move instantly.

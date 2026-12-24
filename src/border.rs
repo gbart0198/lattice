@@ -9,7 +9,12 @@ pub use crate::platform::border::{Border, preview};
 
 /// The frame colour, sRGB. `bar::color` returns linear values; the strips blend in sRGB.
 pub(crate) fn frame_rgb(cfg: &config::Border) -> [u8; 3] {
-    let c = crate::bar::color(&cfg.color, rune::Color { r: 0.25, g: 0.45, b: 0.95, a: 1.0 });
+    let c = if cfg!(target_os = "macos") {
+        // Left at its default it's the system's accent colour.
+        crate::mac::border_colour(&cfg.color)
+    } else {
+        crate::bar::color(&cfg.color, rune::Color { r: 0.25, g: 0.45, b: 0.95, a: 1.0 })
+    };
     let srgb = |v: f32| {
         let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
         (s.clamp(0.0, 1.0) * 255.0).round() as u8

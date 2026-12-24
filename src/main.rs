@@ -18,6 +18,7 @@ mod ipc;
 mod launcher;
 mod layout;
 mod logger;
+mod mac;
 mod persist;
 mod platform;
 mod shared;
@@ -104,29 +105,42 @@ fn list() {
 
 fn bar_preview(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) {
     // Real icons from system executables, so the preview shows what the bar will.
-    let apps = |a: &[&str]| {
-        a.iter()
-            .map(|s| shared::AppInfo {
-                name: (*s).into(),
-                icon: icon::for_exe(&format!(r"C:\Windows\{s}.exe"))
-                    .or_else(|| icon::for_exe(&format!(r"C:\Windows\System32\{s}.exe"))),
-            })
-            .collect::<Vec<_>>()
+    let icon_of = |s: &str| {
+        if cfg!(target_os = "macos") {
+            ["/Applications", "/System/Applications", "/System/Applications/Utilities"]
+                .iter()
+                .map(|dir| format!("{dir}/{s}.app"))
+                .find(|p| std::path::Path::new(p).exists())
+                .and_then(|p| icon::for_exe(&p))
+        } else {
+            icon::for_exe(&format!(r"C:\Windows\{s}.exe")).or_else(|| icon::for_exe(&format!(r"C:\Windows\System32\{s}.exe")))
+        }
+    };
+    let apps = |a: &[&str]| a.iter().map(|s| shared::AppInfo { name: (*s).into(), icon: icon_of(s) }).collect::<Vec<_>>();
+    let sets: [&[&str]; 3] = if cfg!(target_os = "macos") {
+        [&["Safari", "Notes"], &["Messages"], &["Music", "Calendar", "Terminal"]]
+    } else {
+        [&["explorer", "notepad"], &["cmd"], &["regedit", "mspaint", "taskmgr"]]
     };
     shared::publish(shared::BarModel {
         workspaces: vec![
-            shared::WsInfo { number: 1, visible: true, focused: true, apps: apps(&["explorer", "notepad"]) },
-            shared::WsInfo { number: 2, visible: false, focused: false, apps: apps(&["cmd"]) },
+            shared::WsInfo { number: 1, visible: true, focused: true, apps: apps(sets[0]) },
+            shared::WsInfo { number: 2, visible: false, focused: false, apps: apps(sets[1]) },
             shared::WsInfo { number: 3, visible: false, focused: false, apps: vec![] },
-            shared::WsInfo { number: 4, visible: true, focused: false, apps: apps(&["regedit", "mspaint", "taskmgr"]) },
+            shared::WsInfo { number: 4, visible: cfg!(windows), focused: false, apps: apps(sets[2]) },
         ],
-        title: "lattice - README.md - Visual Studio Code".into(),
+        title: if cfg!(target_os = "macos") { "Trip ideas".into() } else { "lattice - README.md - Visual Studio Code".into() },
         // `--layout-preview master` shows another layout's icon.
         layout: std::env::args()
             .skip_while(|a| a != "--layout-preview")
             .nth(1)
             .unwrap_or_else(|| "dwindle".into()),
     });
+    if rune::is_headless() {
+        // The pill is an overlay and the bar a strip: a picture shows either over a desktop.
+        bar::picture(bar_cfg, glass, glass_opacity);
+        return;
+    }
     bar::run(bar_cfg, glass, glass_opacity);
 }
 
@@ -134,14 +148,22 @@ fn bar_preview(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) {
 fn launcher_options(cfg: &config::Config) -> launcher::Options {
     let (bar, fallback) = (&cfg.bar, config::Bar::default());
     let pick = |set: &str, default: &str| bar::color(set, bar::color(default, rune::Color::default()));
-    launcher::Options {
-        style: launcher::Style {
+    let style = if mac::system_colours(bar) {
+        // Left at their defaults, the colours are the system's: one set by night, one by day.
+        launcher::Style { day: Some(Box::new(mac::launcher_style(false))), ..mac::launcher_style(true) }
+    } else {
+        launcher::Style {
             background: pick(&bar.background, &fallback.background).alpha(1.0),
             surface: pick(&bar.occupied, &fallback.occupied),
             foreground: pick(&bar.foreground, &fallback.foreground),
             muted: pick(&bar.muted, &fallback.muted),
             accent: pick(&bar.accent, &fallback.accent),
-        },
+            quiet: false,
+            day: None,
+        }
+    };
+    launcher::Options {
+        style,
         glass: cfg.general.use_glass(),
         glass_opacity: cfg.general.glass_opacity,
         families: bar::font_families(&bar.font),
@@ -377,8 +399,11 @@ fn main() {
         std::process::exit(1);
     }));
 
-    // Bring back anything a killed or crashed previous run left hidden.
-    shared::recover_hidden_from_last_run();
+    // Take the windows a lattice that restarted left for this one, or bring back anything a
+    // killed or crashed run left hidden.
+    if !shared::resume() {
+        shared::recover_hidden_from_last_run();
+    }
     let cfg = config::load();
     set_whole_frames_if_glass(&cfg, true);
     log::info!("config: {}", config::config_path().display());
@@ -388,6 +413,8 @@ fn main() {
     let launcher_opts = cfg.launcher.enabled.then(|| launcher_options(&cfg));
     let toast_opts = launcher_options(&cfg);
 
+    // Read on this thread, where AppKit answers: the border, on the WM's, may follow it.
+    let _ = rune::system_accent();
     let wm_thread = std::thread::Builder::new()
         .name("lattice-wm".into())
         .spawn(move || {

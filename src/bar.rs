@@ -24,6 +24,7 @@ const GLASS_RIM_ALPHA: f32 = 0.14;
 /// translucent fill supplies the colour.
 pub const WIN_GLASS_BAR_ALPHA: f32 = 0.72;
 
+#[derive(Clone, Copy)]
 struct Theme {
     bg: Color,
     fg: Color,
@@ -34,9 +35,23 @@ struct Theme {
     /// `general.glass_opacity`: how opaque the background fill over the glass is; unset keeps
     /// the built-in amount for each surface.
     glass_opacity: Option<f32>,
+    /// macOS, with the colours left at their defaults: they're the system's instead, light or
+    /// dark, and the workspace on screen is lifted in ink rather than filled with the accent.
+    system: bool,
 }
 
 impl Theme {
+    /// The theme for the appearance the bar is drawn in.
+    fn of(cx: &Cx<State>) -> Theme {
+        let t = *THEME.get().expect("bar theme set");
+        if !t.system {
+            return t;
+        }
+        let l = crate::mac::Look::of(cx);
+        let bg = crate::mac::hex(if l.dark { "#1a1a1d" } else { "#fbfbfd" });
+        Theme { bg, fg: l.text, muted: l.secondary, accent: l.control_hover, occupied: l.control, ..t }
+    }
+
     /// The alpha of the background fill over the glass: `glass_opacity` when set (kept within
     /// 0.0..=1.0), else the surface's built-in `alpha`.
     fn fill_alpha(&self, alpha: f32) -> f32 {
@@ -70,11 +85,11 @@ struct State {
 }
 
 /// Rune's (sans, mono) family lists for a configured font name: the font first, then the
-/// built-in Inter if it's missing. Empty means Inter alone.
+/// built-in Inter if it's missing. Empty means Inter alone, or the system's font on macOS.
 pub fn font_families(font: &str) -> (&'static str, &'static str) {
     let font = font.trim();
     if font.is_empty() {
-        return ("Inter", "ui-monospace");
+        return if cfg!(target_os = "macos") { crate::mac::FAMILIES } else { ("Inter", "ui-monospace") };
     }
     (font_list(font), "ui-monospace")
 }
@@ -126,10 +141,6 @@ pub fn set_hidden(hidden: bool) -> bool {
 
 fn cfg() -> &'static config::Bar {
     CFG.get().expect("bar config set")
-}
-
-fn theme() -> &'static Theme {
-    THEME.get().expect("bar theme set")
 }
 
 fn init() -> State {
@@ -189,8 +200,11 @@ fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
         sync_icons(s);
         changed = true;
     }
-    // Icons decode off-thread; rebuild once each one lands.
+    // Icons decode off-thread; rebuild once each one lands. A picture waits for them.
     for (key, img) in &s.icons {
+        if rune::is_headless() {
+            let _ = img.wait();
+        }
         if img.size().is_some() && s.icons_ready.insert(*key) {
             changed = true;
         }
@@ -240,11 +254,12 @@ fn app_chip(s: &State, app: &shared::AppInfo, color: Color) -> El {
     }
 }
 
-fn workspace_pill(s: &State, ws: &shared::WsInfo, height: f32) -> El {
-    let t = theme();
+fn workspace_pill(s: &State, t: &Theme, ws: &shared::WsInfo, height: f32) -> El {
     let c = cfg();
     let glass = t.glass;
-    let fill = if ws.focused {
+    let fill = if t.system {
+        if ws.focused { t.accent } else if ws.visible { t.occupied } else { Color::TRANSPARENT }
+    } else if ws.focused {
         t.accent
     } else if ws.visible {
         let vis = t.occupied.mix(t.accent, 0.25);
@@ -254,7 +269,9 @@ fn workspace_pill(s: &State, ws: &shared::WsInfo, height: f32) -> El {
     } else {
         t.occupied
     };
-    let (num_color, app_color) = if ws.focused {
+    let (num_color, app_color) = if t.system {
+        if ws.focused { (t.fg, t.fg) } else { (t.muted, t.muted) }
+    } else if ws.focused {
         (t.bg, t.bg)
     } else if ws.visible {
         (t.fg, t.fg)
@@ -274,19 +291,19 @@ fn workspace_pill(s: &State, ws: &shared::WsInfo, height: f32) -> El {
         .radius(height / 2.0)
         .fill(fill)
         .on_press(move |_s: &mut State| shared::send_command(Command::Workspace(WsTarget::Index(n - 1))))
-        .child(text(n.to_string()).font(TextStyle::new(c.font_size, 700.0)).color(num_color));
+        .child(text(n.to_string()).font(TextStyle::new(c.font_size, if t.system { 600.0 } else { 700.0 })).color(num_color));
     if !ws.apps.is_empty() {
         let gap = if c.app_display == "icons" { 5.0 } else { 8.0 };
         let apps = ws.apps.iter().fold(row().gap(gap).center_y(), |r, a| r.child(app_chip(s, a, app_color)));
-        pill = pill.child(apps);
+        // The other workspaces' icons step back in the system look.
+        pill = pill.child(if t.system && !ws.focused { apps.opacity(0.7) } else { apps });
     }
     pill
 }
 
 /// A small diagram of the active workspace's layout; clicking it cycles to the next one
 /// (same as `layout next`).
-fn layout_button(layout: &str, height: f32) -> El {
-    let t = theme();
+fn layout_button(t: &Theme, layout: &str, height: f32) -> El {
     let (w, h) = (17.0_f32, 12.0_f32);
     let gap = 1.5;
     let line = 1.2;
@@ -314,7 +331,7 @@ fn layout_button(layout: &str, height: f32) -> El {
         }
     };
     let diagram = tiles.into_iter().fold(el().size(w, h), |d, (x, y, tw, th)| {
-        d.child(el().absolute(x, y).size(tw, th).radius(1.5).border(line, t.fg))
+        d.child(el().absolute(x, y).size(tw, th).radius(1.5).border(line, if t.system { t.muted } else { t.fg }))
     });
     row()
         .key("layout")
@@ -325,13 +342,12 @@ fn layout_button(layout: &str, height: f32) -> El {
         .px(7.0)
         .center()
         .radius(height / 2.0)
-        .fill(if t.glass { t.occupied.alpha(0.55) } else { t.occupied })
+        .fill(if t.system { Color::TRANSPARENT } else if t.glass { t.occupied.alpha(0.55) } else { t.occupied })
         .on_press(|_s: &mut State| shared::send_command(Command::Layout(None)))
         .child(diagram)
 }
 
-fn stat(label: &str, value: String) -> El {
-    let t = theme();
+fn stat(t: &Theme, label: &str, value: String) -> El {
     let size = cfg().font_size;
     row()
         .gap(4.0)
@@ -349,15 +365,15 @@ fn anchored(el: El, anchor: Anchor) -> El {
     })
 }
 
-fn view(s: &State, _cx: &mut Cx<State>) -> El {
-    let t = theme();
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = &Theme::of(cx);
     let c = cfg();
     let pill_h = (c.height - 8.0).max(14.0);
 
     let mut spaces = row().gap(6.0).center_y();
     for ws in &s.model.workspaces {
         if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
-            spaces = spaces.child(workspace_pill(s, ws, pill_h));
+            spaces = spaces.child(workspace_pill(s, t, ws, pill_h));
         }
     }
     let title = if c.show_title {
@@ -374,21 +390,21 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
 
     let mut stats = row().gap(14.0).center_y();
     if c.show_cpu {
-        stats = stats.child(stat("CPU", format!("{:>2}%", s.sys.cpu)));
+        stats = stats.child(stat(t, "CPU", format!("{:>2}%", s.sys.cpu)));
     }
     if c.show_memory {
-        stats = stats.child(stat("MEM", format!("{:>2}%", s.sys.mem)));
+        stats = stats.child(stat(t, "MEM", format!("{:>2}%", s.sys.mem)));
     }
     if c.show_battery
         && let Some((pct, charging)) = s.sys.battery
     {
-        stats = stats.child(stat(if charging { "AC" } else { "BAT" }, format!("{pct}%")));
+        stats = stats.child(stat(t, if charging { "AC" } else { "BAT" }, format!("{pct}%")));
     }
     stats = stats.child(text(s.sys.clock.clone()).font(TextStyle::new(c.font_size, 650.0).features("'tnum' 1")).color(t.fg));
     let right = row()
         .gap(14.0)
         .center_y()
-        .child(anchored(layout_button(&s.model.layout, pill_h), Anchor::Layout))
+        .child(anchored(layout_button(t, &s.model.layout, pill_h), Anchor::Layout))
         .child(anchored(stats.key("stats"), Anchor::Stats));
 
     let left = row().gap(10.0).center_y().child(anchored(spaces.key("spaces"), Anchor::Workspaces));
@@ -414,6 +430,31 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
     } else {
         col().w_full().h_full().fill(t.bg).child(bar_content)
     }
+}
+
+/// The bar or the pill over a stand-in desktop, in an ordinary window: for headless pictures
+/// (`--bar-preview --snap out.png`).
+pub fn picture(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) {
+    const DESK: (f32, f32) = (900.0, 180.0);
+    let families = init_statics(bar_cfg, glass && cfg!(target_os = "macos"), glass_opacity);
+    fn desk(s: &State, cx: &mut Cx<State>) -> El {
+        let l = crate::mac::Look::of(cx);
+        let c = cfg();
+        let on_it = if c.is_pill() {
+            col().absolute(0.0, 40.0).size(DESK.0, 100.0).child(pill_view(s, cx))
+        } else {
+            el().absolute(0.0, 0.0).size(DESK.0, c.height).child(view(s, cx))
+        };
+        el().w_full().h_full().child(crate::mac::stage::wallpaper(&l, DESK.0, DESK.1)).child(on_it)
+    }
+    let spec = AppSpec::<State> { setup: Some(setup), poll: Some(poll), families, ..AppSpec::new("lattice-bar", DESK, init, desk) };
+    App::new(spec)
+        .init(|| {
+            let mut s = init();
+            s.pill.on = true;
+            s
+        })
+        .run();
 }
 
 /// Runs the bar on the calling thread until the bar quits.
@@ -444,6 +485,7 @@ pub fn window(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> 
 fn init_statics(bar_cfg: config::Bar, glass: bool, glass_opacity: Option<f32>) -> (&'static str, &'static str) {
     let fallback = config::Bar::default();
     let _ = THEME.set(Theme {
+        system: crate::mac::system_colours(&bar_cfg),
         // Keep `bg` opaque so focused workspace-pill text stays crisp.
         bg: color(&bar_cfg.background, color(&fallback.background, Color::default())).alpha(1.0),
         fg: color(&bar_cfg.foreground, color(&fallback.foreground, Color::default())),
@@ -611,8 +653,8 @@ fn pill_poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
-    let t = theme();
+fn pill_view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = &Theme::of(cx);
     let c = cfg();
     let pill_h = (c.height - 8.0).max(14.0);
     let pill_r = pill_h / 2.0 + 4.0;
@@ -628,10 +670,10 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
             .continuous_corners()
             .clip_rounded(pill_r)
             .fill(t.bg.alpha(t.fill_alpha(GLASS_PILL_ALPHA)))
-            .border(1.0, t.fg.alpha(GLASS_RIM_ALPHA));
+            .border(1.0, t.fg.alpha(if t.system { 0.10 } else { GLASS_RIM_ALPHA }));
         for ws in &s.model.workspaces {
             if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
-                content = content.child(workspace_pill(s, ws, pill_h));
+                content = content.child(workspace_pill(s, t, ws, pill_h));
             }
         }
         row()
@@ -658,7 +700,7 @@ fn pill_view(s: &State, _cx: &mut Cx<State>) -> El {
             .opacity_motion(fade);
         for ws in &s.model.workspaces {
             if ws.visible || !ws.apps.is_empty() || c.show_empty_workspaces {
-                spaces = spaces.child(workspace_pill(s, ws, pill_h));
+                spaces = spaces.child(workspace_pill(s, t, ws, pill_h));
             }
         }
         spaces

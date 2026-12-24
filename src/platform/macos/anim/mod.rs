@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::ffi::*;
@@ -31,6 +31,14 @@ use crate::platform::{WindowId, win::{self, Faded}};
 use crate::shared::mark_faded;
 
 pub mod preview;
+
+/// Never on macOS: the windows of a workspace are other apps', parked past a screen corner and
+/// brought back by moving them. Sliding still pictures of them over the top showed windows
+/// flying off and coming home, on top of moves some apps animate themselves. A switch is one
+/// move per window, at once; `animations` is only for windows changing tiles.
+pub fn slides_workspaces() -> bool {
+    false
+}
 
 /// NSFloatingWindowLevel, as the focus border; the launcher and bar stay above.
 const LEVEL: isize = 3;
@@ -326,6 +334,8 @@ fn create(mtm: MainThreadMarker) -> Overlay {
     window.setIgnoresMouseEvents(true);
     window.setHasShadow(false);
     window.setLevel(LEVEL);
+    // Up and gone at once: AppKit would otherwise pick a way for it to appear.
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.setCollectionBehavior(NSWindowCollectionBehavior(ON_EVERY_SPACE));
     let view = window.contentView().expect("a window has a content view");
     view.setWantsLayer(true);

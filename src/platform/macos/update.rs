@@ -57,7 +57,8 @@ pub fn install(dmg: &Path, version: &str) -> Result<(), String> {
     if checked.adhoc {
         reset_permissions(&checked.id);
     }
-    relaunch(&bundle)
+    // With its permissions reset the new one can't move anything until it's allowed again.
+    relaunch(&bundle, !checked.adhoc)
 }
 
 /// Mounts the disk image (read-only, kept out of Finder), copies its lattice.app to `to`, and
@@ -148,13 +149,15 @@ fn reset_permissions(id: &str) {
     }
 }
 
-/// Opens `bundle` once the running lattice has quit, and asks it to quit (the clean way, so
-/// hidden windows come back). Works from the WM process itself and from the settings window.
-pub fn relaunch(bundle: &Path) -> Result<(), String> {
+/// Opens `bundle` once the running lattice has quit, and asks it to quit. With `keep`, windows
+/// on hidden workspaces stay put for the new one to take over; without it (the new one may not
+/// be allowed to move windows yet) they all come back on screen first. Works from the WM process
+/// itself and from the settings window.
+pub fn relaunch(bundle: &Path, keep: bool) -> Result<(), String> {
     let lock = super::process::instance_lock_path(crate::WM_INSTANCE);
     // The lattice holding the lock has its file open (lsof lists it). Up to 30 s, then open
     // anyway: a lattice still running makes the new one exit, which is no worse.
-    const WAIT: &str = r#"i=0; while [ "$i" -lt 150 ] && /usr/sbin/lsof -t "$1" >/dev/null 2>&1; do sleep 0.2; i=$((i+1)); done; exec /usr/bin/open "$2""#;
+    const WAIT: &str = r#"i=0; while [ "$i" -lt 150 ] && /usr/sbin/lsof -t "$1" >/dev/null 2>&1; do sleep 0.2; i=$((i+1)); done; /usr/bin/open "$2" || "$2/Contents/MacOS/lattice" --restore"#;
     Command::new("/bin/sh")
         .arg("-c")
         .arg(WAIT)
@@ -169,7 +172,11 @@ pub fn relaunch(bundle: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("couldn't schedule the restart: {e}"))?;
     if let Some(lattice) = super::control::find() {
-        lattice.quit();
+        if keep {
+            lattice.hand_over();
+        } else {
+            lattice.quit();
+        }
     }
     Ok(())
 }

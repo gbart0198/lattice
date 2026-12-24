@@ -30,23 +30,47 @@ use super::platform::{App, Icon};
 use super::window_search::{self, WindowEntry, WindowHit};
 use super::{Job, SetupEntry, SetupOptions, Style, WindowSearch};
 
-const HEADER: f32 = 60.0;
-const SECTION: f32 = 30.0;
-const ROW: f32 = 46.0;
+const HEADER: f32 = if cfg!(target_os = "macos") { 56.0 } else { 60.0 };
+const SECTION: f32 = if cfg!(target_os = "macos") { 26.0 } else { 30.0 };
+const ROW: f32 = if cfg!(target_os = "macos") { 44.0 } else { 46.0 };
 const LIST_PAD: f32 = 8.0;
-const FOOTER: f32 = 40.0;
+const FOOTER: f32 = if cfg!(target_os = "macos") { 38.0 } else { 40.0 };
 const ICON: f32 = 28.0;
 /// Decoded icons kept beyond the ones on screen.
 const ICON_CACHE: usize = 64;
 
-pub(super) const GLASS_RADIUS: f32 = 16.0;
+pub(super) const GLASS_RADIUS: f32 = if cfg!(target_os = "macos") { 20.0 } else { 16.0 };
 const GLASS_LAUNCHER_ALPHA: f32 = 0.58;
 const GLASS_RIM_ALPHA: f32 = 0.14;
+/// The system look's fill over the glass: its background is close to the glass's own tint, so
+/// text reads over it with less of it.
+const QUIET_LAUNCHER_ALPHA: f32 = 0.62;
 /// The launcher's background fill over Windows' Acrylic blur: its tint is nearly clear, so the
 /// fill supplies the colour.
 const WIN_GLASS_LAUNCHER_ALPHA: f32 = 0.78;
 
 static STYLE: OnceLock<(Style, usize, bool, Option<f32>)> = OnceLock::new();
+
+thread_local! {
+    /// Icon requests of a preview, answered as they're made (`poll`): there's no worker.
+    pub(super) static PREVIEW_JOBS: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Job>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn answer_preview(s: &mut State) {
+    let jobs: Vec<Job> = PREVIEW_JOBS.with(|j| j.borrow().as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default());
+    for job in jobs {
+        if let Job::Icon(id) | Job::FileIcon(id) = job {
+            let icon = super::platform::system::icon(&id, 64);
+            s.icon_loaded(id, icon);
+        }
+    }
+    if rune::is_headless() {
+        // A picture waits for its icons.
+        for img in s.icons.values() {
+            let _ = img.wait();
+        }
+    }
+}
 
 pub fn set_style(style: Style, max_results: usize, glass: bool, glass_opacity: Option<f32>) {
     let _ = STYLE.set((style, max_results.clamp(1, 20), glass, glass_opacity));
@@ -73,6 +97,8 @@ fn glass_fill(alpha: f32) -> f32 {
 fn row_fill(on: bool, t: &Style) -> Color {
     if !on {
         Color::TRANSPARENT
+    } else if t.quiet {
+        t.surface
     } else if glass() {
         t.surface.alpha(0.55)
     } else {
@@ -81,7 +107,7 @@ fn row_fill(on: bool, t: &Style) -> Color {
 }
 
 fn chip_fill(t: &Style) -> Color {
-    if glass() { t.surface.alpha(0.55) } else { t.surface }
+    if t.quiet { t.surface } else if glass() { t.surface.alpha(0.55) } else { t.surface }
 }
 
 /// The window height that fits `rows` results.
@@ -646,6 +672,7 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
 }
 
 pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
+    answer_preview(s);
     s.decode_pending();
     // Icons decode off-thread; redraw as each one lands.
     let mut changed = false;
@@ -707,8 +734,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     el
 }
 
-fn build(s: &State, _cx: &mut Cx<State>) -> El {
-    let t = style();
+fn build(s: &State, cx: &mut Cx<State>) -> El {
+    let t = &style().pick(cx.system_dark(), cx.accent());
     let files = s.mode == Mode::Files;
     let (label, placeholder) = match s.mode {
         Mode::Files => ("Search files and folders", "Search files and folders…"),
@@ -781,8 +808,8 @@ fn build(s: &State, _cx: &mut Cx<State>) -> El {
             .radius(GLASS_RADIUS)
             .continuous_corners()
             .clip_rounded(GLASS_RADIUS)
-            .fill(t.background.alpha(glass_fill(GLASS_LAUNCHER_ALPHA)))
-            .border(1.0, t.foreground.alpha(GLASS_RIM_ALPHA));
+            .fill(t.background.alpha(glass_fill(if t.quiet { QUIET_LAUNCHER_ALPHA } else { GLASS_LAUNCHER_ALPHA })))
+            .border(1.0, t.foreground.alpha(if t.quiet { 0.10 } else { GLASS_RIM_ALPHA }));
         el().key("launcher-card")
             .w_full()
             .h_full()
@@ -897,13 +924,13 @@ fn window_row(s: &State, i: usize, hit: &WindowHit, monitors: bool, t: &Style) -
     let untitled = w.title.trim().is_empty();
     let (name, positions) = if untitled { (w.app.as_str(), &hit.app) } else { (w.title.as_str(), &hit.title) };
     let title = text(name.to_string())
-        .spans(highlight(name, positions, t.accent))
-        .font(TextStyle::new(14.0, if on { 550.0 } else { 450.0 }))
-        .color(t.foreground)
+        .spans(highlight(name, positions, mark(t)))
+        .font(title_font(14.0, on, t))
+        .color(title_color(!positions.is_empty(), t))
         .truncate();
     // The detail line starts with the app name, so its match offsets apply as they are.
     let detail = window_search::detail(w, monitors);
-    let app_spans = if untitled { Vec::new() } else { highlight(&detail, &hit.app, t.accent) };
+    let app_spans = if untitled { Vec::new() } else { highlight(&detail, &hit.app, mark(t)) };
     let detail = text(detail.clone()).spans(app_spans).font(TextStyle::new(11.5, 400.0)).color(t.muted).truncate();
     let kind = if on { "Switch".to_string() } else { format!("Workspace {}", w.workspace) };
     let kind = text(kind).font(TextStyle::new(12.5, 500.0)).color(if on { t.foreground.alpha(0.7) } else { t.muted });
@@ -952,9 +979,9 @@ fn command_row(s: &State, i: usize, entry: &Entry, positions: &[usize], t: &Styl
     let on = i == s.selected;
     let armed = s.armed.as_ref() == Some(&entry.key);
     let title = text(entry.title.clone())
-        .spans(highlight(&entry.title, positions, t.accent))
-        .font(TextStyle::new(14.0, if on { 550.0 } else { 450.0 }))
-        .color(t.foreground)
+        .spans(highlight(&entry.title, positions, mark(t)))
+        .font(title_font(14.0, on, t))
+        .color(title_color(!positions.is_empty(), t))
         .truncate();
     let detail = if armed {
         text(format!("Press Enter again to {}", entry.title.to_lowercase())).font(TextStyle::new(11.5, 600.0)).color(t.accent)
@@ -1063,9 +1090,9 @@ fn thumb(th: &super::SetupThumb, on: bool, t: &Style) -> El {
 fn setup_row(s: &State, i: usize, entry: &SetupEntry, positions: &[usize], t: &Style) -> El {
     let on = i == s.selected;
     let title = text(entry.name.clone())
-        .spans(highlight(&entry.name, positions, t.accent))
-        .font(TextStyle::new(14.0, if on { 550.0 } else { 450.0 }))
-        .color(t.foreground)
+        .spans(highlight(&entry.name, positions, mark(t)))
+        .font(title_font(14.0, on, t))
+        .color(title_color(!positions.is_empty(), t))
         .truncate();
     let detail = text(entry.detail.clone()).font(TextStyle::new(11.5, 400.0)).color(t.muted).truncate();
     // Room for three, so names line up down the list.
@@ -1161,9 +1188,9 @@ fn file_row(s: &State, i: usize, hit: &FileHit, t: &Style) -> El {
     let on = i == s.selected;
     let name = hit.name();
     let title = text(name.to_string())
-        .spans(highlight(name, &hit.positions, t.accent))
-        .font(TextStyle::new(14.0, if on { 550.0 } else { 450.0 }))
-        .color(t.foreground)
+        .spans(highlight(name, &hit.positions, mark(t)))
+        .font(title_font(14.0, on, t))
+        .color(title_color(!hit.positions.is_empty(), t))
         .truncate();
     let folder = text(display_dir(&hit.path[..hit.name_at]))
         .font(TextStyle::new(11.5, 400.0))
@@ -1212,9 +1239,9 @@ fn result_row(s: &State, i: usize, hit: &Hit, t: &Style) -> El {
     let app = &s.apps[hit.app];
     let on = i == s.selected;
     let name = text(app.name.to_string())
-        .spans(highlight(&app.name, &hit.positions, t.accent))
-        .font(TextStyle::new(14.5, if on { 550.0 } else { 450.0 }))
-        .color(t.foreground)
+        .spans(highlight(&app.name, &hit.positions, mark(t)))
+        .font(title_font(14.5, on, t))
+        .color(title_color(!hit.positions.is_empty(), t))
         .truncate()
         .grow(1.0)
         .shrink();
@@ -1237,7 +1264,8 @@ fn result_row(s: &State, i: usize, hit: &Hit, t: &Style) -> El {
         .on_press_tx(move |s: &mut State, tx| s.launch(i, tx))
         .child(icon_or_tile(s, &app.id, app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), t))
         .child(name)
-        .child(kind)
+        // The quiet look doesn't say "Application" down a list of applications.
+        .child(if t.quiet { el() } else { kind })
 }
 
 /// The icon for `id` (an app id or a path), or `initial` on a tile while there's none (yet).
@@ -1250,6 +1278,21 @@ fn icon_or_tile(s: &State, id: &str, initial: String, t: &Style) -> El {
         .fill(t.accent.alpha(0.18))
         .center()
         .child(text(initial).font(TextStyle::new(13.0, 700.0)).color(t.accent))
+}
+
+/// The colour of matched letters.
+fn mark(t: &Style) -> Color {
+    if t.quiet { t.foreground } else { t.accent }
+}
+
+/// A row's title. In the quiet look its matched letters stand out by the rest stepping back, and
+/// it doesn't change weight (and so width) as the selection passes.
+fn title_color(matched: bool, t: &Style) -> Color {
+    if t.quiet && matched { t.muted } else { t.foreground }
+}
+
+fn title_font(size: f32, on: bool, t: &Style) -> TextStyle {
+    if t.quiet { TextStyle::new(14.0, 450.0) } else { TextStyle::new(size, if on { 550.0 } else { 450.0 }) }
 }
 
 /// Accent spans over the matched characters, runs merged.
@@ -1301,9 +1344,24 @@ fn footer(s: &State, t: &Style) -> El {
             hints = hints.child(hint("Restore", &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
         }
     } else if !s.hits.is_empty() {
-        hints = hints.child(hint("Open", &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
+        hints = hints.child(hint("Open", &["↵"], t));
+        if !t.quiet {
+            hints = hints.child(hint("Navigate", &["↑", "↓"], t));
+        }
     }
     hints = hints.child(hint("Close", &["esc"], t));
+    if t.quiet {
+        // What else the field can do, said once where there's room, instead of a brand.
+        let mut modes = row().gap(16.0).center_y();
+        if s.mode == Mode::Apps && s.query.text.is_empty() {
+            for (prefix, name) in [(&s.files.prefix, "Files"), (&s.windows.prefix, "Windows"), (&s.commands.prefix, "Commands")] {
+                if !prefix.is_empty() {
+                    modes = modes.child(hint(name, &[prefix.as_str()], t));
+                }
+            }
+        }
+        return row().w_full().h(FOOTER).pl(18.0).pr(10.0).center_y().child(modes).child(spacer()).child(hints);
+    }
     row()
         .w_full()
         .h(FOOTER)
@@ -1318,6 +1376,7 @@ fn footer(s: &State, t: &Style) -> El {
 /// "Open ↵": a label and its key caps.
 fn hint(label: &str, keys: &[&str], t: &Style) -> El {
     let caps = keys.iter().fold(row().gap(4.0).center_y(), |r, k| {
+        let k = if t.quiet && *k == "↵" { &"↩" } else { k };
         r.child(
             row()
                 .h(20.0)
@@ -1366,7 +1425,7 @@ fn command_glyph(c: Color) -> El {
 }
 
 fn hairline(t: &Style) -> El {
-    el().w_full().h(1.0).fill(if glass() { t.foreground.alpha(0.10) } else { t.surface.alpha(0.8) })
+    el().w_full().h(if t.quiet { 0.5 } else { 1.0 }).fill(if glass() || t.quiet { t.foreground.alpha(if t.quiet { 0.11 } else { 0.10 }) } else { t.surface.alpha(0.8) })
 }
 
 /// A magnifying glass: a ring and a handle at 45 degrees.

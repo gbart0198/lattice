@@ -38,6 +38,10 @@ static HIDDEN: LazyLock<Mutex<HashMap<WindowId, Parked>>> = LazyLock::new(Defaul
 /// Windows being shown that the window server doesn't report there yet.
 static REVEALS: LazyLock<Mutex<HashMap<WindowId, Reveal>>> = LazyLock::new(Default::default);
 
+/// Windows a lattice that restarted left parked for this one, with the frame each gets when
+/// shown (`take_over`). Hiding or showing one settles it.
+static HANDED: LazyLock<Mutex<HashMap<WindowId, Rect>>> = LazyLock::new(Default::default);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -49,7 +53,8 @@ pub(super) fn ensure_trusted() -> bool {
     static ASKED: Once = Once::new();
     let mut ok = true;
     ASKED.call_once(|| {
-        ok = ax::trusted(true);
+        // On the first run the welcome window explains it and asks.
+        ok = ax::trusted(crate::tour::seen());
         if !ok {
             let bundle = super::update::running_bundle();
             let then = if bundle.is_some() { "lattice restarts by itself once you do." } else { "then start lattice again." };
@@ -75,7 +80,7 @@ fn restart_when_trusted(bundle: std::path::PathBuf) {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         log::info!("macOS: Accessibility allowed; restarting lattice");
-        if let Err(e) = super::update::relaunch(&bundle) {
+        if let Err(e) = super::update::relaunch(&bundle, false) {
             log::error!("macOS: {e}; start lattice again yourself");
         }
     };
@@ -99,6 +104,7 @@ pub(super) fn forget(id: WindowId) {
     lock(&WINDOWS).remove(&id);
     lock(&HIDDEN).remove(&id);
     lock(&REVEALS).remove(&id);
+    lock(&HANDED).remove(&id);
 }
 
 /// Forgets every window of an app that quit; their ids.
@@ -584,8 +590,9 @@ pub fn hide(id: WindowId) {
         return;
     }
     lock(&REVEALS).remove(&id);
-    // A window that slid away is already out of sight; it was where `fade` found it.
-    let faded = lock(&FADED).as_mut().and_then(|m| m.remove(&id));
+    // A window that slid away is already out of sight; it was where `fade` found it. So is one
+    // the last lattice parked, and it said where it goes.
+    let faded = lock(&FADED).as_mut().and_then(|m| m.remove(&id)).or_else(|| lock(&HANDED).remove(&id));
     let now = server_frame(id).or_else(|| frame_of(&el));
     let Some(home) = faded.or(now) else { return };
     // Never shown back off-screen: one already out of sight (its app put it there, or it's
@@ -614,11 +621,18 @@ pub(super) fn mostly_off_screen(r: Rect, mons: &[MonitorInfo]) -> bool {
 /// near the main monitor's top-left corner if it's still off-screen. A window on screen is left
 /// alone, as showing a visible window is a no-op on Windows.
 pub fn show(id: WindowId) {
+    let handed = lock(&HANDED).remove(&id);
     let saved = lock(&HIDDEN).remove(&id);
     let Some((el, pid)) = entry(id) else { return };
     match saved {
         Some(p) => {
-            set_frame(&el, pid, p.home);
+            // At its size already (it nearly always is): one move brings it back, with no resize
+            // for its app to redraw.
+            if frame_of(&el).is_some_and(|now| (now.w, now.h) == (p.home.w, p.home.h)) {
+                set_position(&el, pid, p.home.x, p.home.y);
+            } else {
+                set_frame(&el, pid, p.home);
+            }
             let now = Instant::now();
             lock(&REVEALS).insert(id, Reveal { target: p.home, since: now, written: now, seen: None });
         }
@@ -630,10 +644,35 @@ pub fn show(id: WindowId) {
             if !frame_of(&el).is_some_and(|r| mostly_off_screen(r, &mons)) {
                 return;
             }
-            set_position(&el, pid, m.work.x + 40 * one_point(), m.work.y + 40 * one_point());
+            match handed {
+                Some(home) => set_frame(&el, pid, home),
+                None => set_position(&el, pid, m.work.x + 40 * one_point(), m.work.y + 40 * one_point()),
+            }
         }
     }
     notify(Event::Show(id));
+}
+
+/// Every window parked now and where it goes when shown, for a lattice about to start in this
+/// one's place.
+pub fn parked() -> Vec<(WindowId, Rect)> {
+    lock(&HIDDEN).iter().map(|(id, p)| (*id, p.home)).collect()
+}
+
+/// A window the last lattice left parked, which goes to `home` when shown. It stays parked: the
+/// WM hides it again with its workspace, which moves nothing. False when lattice can't take it
+/// (it may not move windows).
+pub fn take_over(id: WindowId, home: Rect) -> bool {
+    if !ax::trusted(false) {
+        return false;
+    }
+    lock(&HANDED).insert(id, home);
+    true
+}
+
+/// The windows taken over that no workspace has claimed since: they'd be left off screen.
+pub fn unclaimed() -> Vec<WindowId> {
+    lock(&HANDED).keys().copied().collect()
 }
 
 /// macOS desktops (Spaces) changing: see `park::Slide`.
@@ -917,4 +956,106 @@ mod tests {
         assert!(mostly_off_screen(Rect::new(0, 0, 10, 10), &[]));
     }
 
+    /// Every different frame the window server draws window `id` at while `f` runs, sampled about
+    /// once a millisecond.
+    fn frames_during(id: WindowId, f: impl FnOnce()) -> Vec<Rect> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let on = AtomicBool::new(true);
+        std::thread::scope(|s| {
+            let sampler = s.spawn(|| {
+                let mut seen: Vec<Rect> = Vec::new();
+                while on.load(Ordering::SeqCst) {
+                    if let Some(r) = server_frame(id)
+                        && seen.last() != Some(&r)
+                    {
+                        seen.push(r);
+                    }
+                    std::thread::sleep(Duration::from_micros(700));
+                }
+                seen
+            });
+            std::thread::sleep(Duration::from_millis(60));
+            f();
+            on.store(false, Ordering::SeqCst);
+            sampler.join().unwrap()
+        })
+    }
+
+    /// Runs the timed work a while, as the WM's loop does.
+    fn settle(ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Hides and shows a real window and checks that it's only ever drawn at home and parked:
+    /// never on the way, never at a stale place first. Moves the first window of the process it's
+    /// given, and no other: `LATTICE_TEST_PID=123 cargo test --bin lattice live_window -- --ignored
+    /// --nocapture`. Needs the Accessibility permission.
+    #[test]
+    #[ignore]
+    fn live_window_hides_and_shows_in_one_move() {
+        let pid: i32 = std::env::var("LATTICE_TEST_PID").expect("LATTICE_TEST_PID").parse().unwrap();
+        assert!(ax::trusted(false), "needs Accessibility");
+        let id = *scan_app(pid).first().expect("the process has a window");
+        let s = screens::scale();
+        let px = |v: i32| (v as f64 * s) as i32;
+        let home = Rect::new(px(200), px(160), px(700), px(480));
+        place(id, home);
+        settle(700);
+        let home = server_frame(id).unwrap();
+
+        let hid = frames_during(id, || {
+            hide(id);
+            settle(500);
+        });
+        let parked = *hid.last().unwrap();
+        println!("hide: {hid:?}");
+        assert!(mostly_off_screen(parked, &screens::monitors()));
+        assert_eq!(hid, [home, parked], "hiding is one move");
+
+        let shown = frames_during(id, || {
+            show(id);
+            settle(500);
+        });
+        println!("show: {shown:?}");
+        assert_eq!(shown, [parked, home], "showing is one move");
+
+        // Its tile changed while it was away: it comes back there, not to its old spot first.
+        hide(id);
+        settle(300);
+        let tile = Rect::new(px(60), px(80), px(620), px(420));
+        place(id, tile);
+        let moved = frames_during(id, || {
+            show(id);
+            settle(600);
+        });
+        println!("show at a new tile: {moved:?}");
+        assert_eq!(moved.last(), Some(&tile));
+        let mons = screens::monitors();
+        assert!(moved.iter().all(|r| *r == tile || mostly_off_screen(*r, &mons)), "nothing on screen but the new tile");
+
+        // Handed to the next lattice and taken over: it doesn't move until it's shown.
+        hide(id);
+        settle(300);
+        let handed = parked_home(id);
+        lock(&HIDDEN).clear();
+        assert!(take_over(id, handed));
+        let taken = frames_during(id, || {
+            hide(id);
+            settle(400);
+        });
+        println!("taken over: {taken:?}");
+        assert_eq!(taken.len(), 1, "taking a parked window over moves nothing");
+        assert!(unclaimed().is_empty());
+        show(id);
+        settle(400);
+        assert_eq!(server_frame(id), Some(tile), "and it still knows its way home");
+    }
+
+    fn parked_home(id: WindowId) -> Rect {
+        parked().into_iter().find(|p| p.0 == id).expect("parked").1
+    }
 }

@@ -11,10 +11,18 @@ use crate::setups;
 /// A program to add: what it's called, the file name lattice matches its windows by, and how
 /// restoring starts it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Program {
-    pub(super) name: String,
-    pub(super) exe: String,
+pub(in crate::settings) struct Program {
+    pub(in crate::settings) name: String,
+    pub(in crate::settings) exe: String,
     pub(super) run: String,
+}
+
+impl Program {
+    /// macOS: the app bundle the program is in, where its icon is.
+    pub(in crate::settings) fn bundle(&self) -> Option<&str> {
+        let path = self.run.trim_matches('"');
+        path.find(".app/").map(|i| &path[..i + 4])
+    }
 }
 
 static PROGRAMS: OnceLock<Vec<Program>> = OnceLock::new();
@@ -28,7 +36,7 @@ pub(super) fn arrived() -> bool {
 }
 
 /// The programs, if they've been read; the first call starts reading them (`poll` picks them up).
-pub(super) fn programs() -> Option<&'static [Program]> {
+pub(in crate::settings) fn programs() -> Option<&'static [Program]> {
     if SAMPLE.load(Ordering::Relaxed) {
         return Some(PROGRAMS.get_or_init(sample));
     }
@@ -96,8 +104,15 @@ fn file_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
-/// What previews list: made up, never what's installed.
+/// What previews list: made up, never what's installed. macOS's are the apps every Mac has.
 fn sample() -> Vec<Program> {
+    if cfg!(target_os = "macos") {
+        let at = |name: &str, path: &str| Program { name: name.into(), exe: name.into(), run: setups::run_for_path(&format!("{path}/{name}.app/Contents/MacOS/{name}")) };
+        let mut apps: Vec<Program> = ["Calendar", "Mail", "Messages", "Music", "Notes", "Photos", "Reminders"].iter().map(|n| at(n, "/System/Applications")).collect();
+        apps.push(at("Safari", "/Applications"));
+        apps.push(at("Terminal", "/System/Applications/Utilities"));
+        return apps;
+    }
     [
         ("Discord", "Discord.exe"),
         ("Figma", "Figma.exe"),

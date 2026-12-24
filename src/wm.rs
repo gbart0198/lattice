@@ -113,6 +113,10 @@ pub struct Wm {
     /// Windows lattice has asked to be hidden, and when.
     hidden: HashMap<WindowId, Instant>,
     pub quit: bool,
+    /// Quitting for another lattice: the parked windows are left to it (`shared::hand_over`).
+    handing_over: bool,
+    /// Taking in windows that were already open: they're tiled once all of them are in.
+    adopting: bool,
     pub reload_keymap: bool,
     /// The focus border (None when turned off).
     border: Option<crate::border::Border>,
@@ -208,6 +212,8 @@ impl Wm {
             pending_hide: HashMap::new(),
             hidden: HashMap::new(),
             quit: false,
+            handing_over: false,
+            adopting: false,
             reload_keymap: false,
             border: crate::border::Border::new(cfg.border.clone()),
             border_watch: None,
@@ -298,6 +304,9 @@ impl Wm {
     fn adopt(&mut self, restored: &HashMap<WindowId, Restored>) {
         let mut all = win::enum_windows();
         all.reverse(); // bottom of the z-order first, so the topmost window ends up focused
+        // Tiled once they're all in, by the caller: laying out after each one would shuffle the
+        // windows already there as often as there are windows.
+        self.adopting = true;
         for hwnd in all {
             if !self.windows.contains_key(&hwnd) {
                 let r = restored.get(&hwnd).copied();
@@ -305,6 +314,7 @@ impl Wm {
                 self.try_manage_at(hwnd, Some(mon), r, false);
             }
         }
+        self.adopting = false;
     }
 
     /// Starts from the state a previous lattice saved: its workspace layouts and split sizes,
@@ -493,8 +503,10 @@ impl Wm {
             log::info!("{hwnd:#x} ({}) takes its place in setup '{}'", self.windows[&hwnd].exe, self.restore.as_ref().map_or("", |r| r.name.as_str()));
             self.arrange_restored();
         }
-        self.retile(ws);
-        self.publish();
+        if !self.adopting {
+            self.retile(ws);
+            self.publish();
+        }
         true
     }
 
@@ -782,7 +794,17 @@ impl Wm {
             return;
         }
         self.active = ws;
-        let Some(style) = self.cfg.animations.active() else {
+        let Some(style) = self.cfg.animations.active().filter(|_| anim::slides_workspaces()) else {
+            // Hidden windows are told their tile before they're shown (the layout or a gap may
+            // have changed while they were away), so each comes back in one move to where it
+            // belongs, not to its old spot first.
+            for mon in 0..self.monitors.len() {
+                for (hwnd, r) in self.layout_monitor(ws, mon).0 {
+                    if self.hidden.contains_key(&hwnd) && win::frame_rect(hwnd) != Some(r) {
+                        win::place(hwnd, r);
+                    }
+                }
+            }
             // Show the incoming windows first, then hide the outgoing ones: no flash of desktop.
             for hwnd in self.workspaces[ws].windows.clone() {
                 self.show_window(hwnd);
@@ -1236,13 +1258,28 @@ impl Wm {
                 self.retile(self.active);
                 self.publish();
             }
-            Command::Reload => {
+            Command::Reload | Command::Apply => {
                 let cfg = config::load();
+                let (old, new) = (&self.cfg.general, &cfg.general);
+                // A reload puts every workspace back on the defaults. A change made in the
+                // settings window only takes to them the defaults it changed, so moving the gap
+                // slider doesn't undo a workspace's own layout or the splits dragged on it.
+                let all = matches!(cmd, Command::Reload);
+                let (layout, split, master) =
+                    (all || old.layout != new.layout, all || old.split_ratio != new.split_ratio, all || old.master_ratio != new.master_ratio);
                 for ws in &mut self.workspaces {
-                    ws.layout = cfg.general.layout;
-                    ws.split_ratio = cfg.general.split_ratio;
-                    ws.master_ratio = cfg.general.master_ratio;
-                    ws.splits.clear();
+                    if layout {
+                        ws.layout = new.layout;
+                    }
+                    if split {
+                        ws.split_ratio = new.split_ratio;
+                    }
+                    if master {
+                        ws.master_ratio = new.master_ratio;
+                    }
+                    if layout || split {
+                        ws.splits.clear();
+                    }
                 }
                 let old_rules = std::mem::replace(&mut self.cfg, cfg).rules;
                 // The border is ours (not the bar's), so its settings can apply right away.
@@ -1288,6 +1325,10 @@ impl Wm {
             Command::SetupPicker => crate::launcher::toggle_setups(self.launcher_area()),
             Command::OpenConfig => open_config(),
             Command::Quit => self.quit = true,
+            Command::HandOver => {
+                self.quit = true;
+                self.handing_over = true;
+            }
         }
     }
 
@@ -2074,6 +2115,13 @@ impl Wm {
         self.save_state();
         self.finish_animations();
         self.anim.flush();
+        if self.handing_over {
+            shared::hand_over();
+            // Written down: the next lattice has them now.
+            if shared::handing_over() {
+                return;
+            }
+        }
         shared::restore_hidden();
         for h in self.hidden.keys() {
             win::show(*h);

@@ -37,6 +37,9 @@ use crate::platform::{self, WindowId, win::Faded};
 
 pub mod demo;
 
+/// Whether a workspace switch slides on this OS when animations are on.
+pub use crate::platform::anim::slides_workspaces;
+
 /// What a window is doing, which picks its timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

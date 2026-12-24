@@ -12,14 +12,14 @@ use crate::settings::{LAYOUTS, NEW_WINDOW, P, S, kit};
 use crate::setups::{self, Defaults};
 
 /// The canvas's width in logical pixels; its height follows the screen's shape. Narrower than
-/// the card, for the add-monitor buttons either side.
-const CANVAS_W: f32 = 600.0;
+/// the card, for the add-monitor buttons either side (macOS's settings column is narrower).
+const CANVAS_W: f32 = if cfg!(target_os = "macos") { 480.0 } else { 600.0 };
 /// The tallest it gets (a portrait monitor is fitted into this).
-const CANVAS_MAX_H: f32 = 400.0;
+const CANVAS_MAX_H: f32 = if cfg!(target_os = "macos") { 300.0 } else { 400.0 };
 /// With more than one monitor, the room for each in the carousel: smaller, so the ones either
 /// side peek in.
-pub(super) const SLIDE_W: f32 = 460.0;
-const SLIDE_H: f32 = 300.0;
+pub(super) const SLIDE_W: f32 = if cfg!(target_os = "macos") { 400.0 } else { 460.0 };
+const SLIDE_H: f32 = if cfg!(target_os = "macos") { 260.0 } else { 300.0 };
 pub(super) const SLIDE_GAP: f32 = 18.0;
 /// How wide the grab area of a seam is.
 const SEAM: f32 = 14.0;
@@ -161,7 +161,7 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
         .key(format!("canvas-{}-{m}", s.ed.ws))
         .size(c.w, c.h)
         .radius(12.0)
-        .fill(crate::bar::color("#11111b", Color::BLACK))
+        .fill(if p.mac.is_some() { p.t.bg } else { crate::bar::color("#11111b", Color::BLACK) })
         .border(p.hair * 2.0, p.t.card_border)
         .clip_rounded(12.0);
     if w.apps.is_empty() {
@@ -192,7 +192,7 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
             TileLook::Normal
         };
         let origin = (r.0, r.1);
-        let mut tile = tile_el(&names[i], i, r.2, r.3, state, p)
+        let mut tile = tile_el(&names[i], i, r.2, r.3, state, p, app_icon(s, p, &names[i]))
             .key(format!("tile-{}", ids.get(i).map_or(format!("{m}-{i}"), |id| id.to_string())))
             .absolute(r.0, r.1);
         if live {
@@ -231,7 +231,7 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
             let grip_len = 34.0_f32.min(if seam.vertical { sh } else { sw } * 0.5);
             let grip = if seam.vertical { el().size(4.0, grip_len) } else { el().size(grip_len, 4.0) }
                 .radius(2.0)
-                .fill(if active { p.accent } else { Color::WHITE.alpha(0.55) });
+                .fill(if active { p.accent } else { p.ink().alpha(if p.mac.is_some() { 0.30 } else { 0.55 }) });
             let mut handle = el()
                 .key(format!("seam-{k}"))
                 .absolute(x, y)
@@ -257,7 +257,7 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
                         .radius(5.0)
                         .center()
                         .fill(p.accent)
-                        .child(text(pct).font(TextStyle::new(11.0, 700.0)).color(Color::BLACK)),
+                        .child(text(pct).font(TextStyle::new(11.0, 700.0)).color(if p.mac.is_some() { Color::WHITE } else { Color::BLACK })),
                 );
             }
         }
@@ -271,13 +271,13 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
             .help(format!("Remove monitor {} and its apps", m + 1))
             .on_press(remove_monitor)
             .build(&k);
-        screen = screen.child(el().key("remove-monitor").absolute(c.w - 36.0, 8.0).radius(7.0).fill(Color::BLACK.alpha(0.55)).child(delete));
+        screen = screen.child(el().key("remove-monitor").absolute(c.w - 36.0, 8.0).radius(7.0).fill(if p.mac.is_some() { Color::TRANSPARENT } else { Color::BLACK.alpha(0.55) }).child(delete));
     }
     // The window being dragged follows the pointer, over everything.
     if let Some(dr) = drag {
         let r = rects[dr.from];
         let (gx, gy) = (dr.pointer.0 - dr.grab.0, dr.pointer.1 - dr.grab.1);
-        screen = screen.child(tile_el(&names[dr.from], dr.from, r.2, r.3, TileLook::Ghost, p).absolute(gx, gy).shadow(10.0, 28.0, Color::BLACK.alpha(0.5)));
+        screen = screen.child(tile_el(&names[dr.from], dr.from, r.2, r.3, TileLook::Ghost, p, app_icon(s, p, &names[dr.from])).absolute(gx, gy).shadow(10.0, 28.0, Color::BLACK.alpha(0.5)));
     }
     screen
 }
@@ -294,11 +294,21 @@ enum TileLook {
     Ghost,
 }
 
-fn tile_el(exe: &str, i: usize, w: f32, h: f32, look: TileLook, p: &P) -> El {
-    let c = color(i);
+/// macOS: the app's own icon, once it's been read.
+fn app_icon(s: &S, p: &P, exe: &str) -> Option<El> {
+    p.mac.as_ref().and_then(|_| s.mac.app_icons.icon(exe, 32.0))
+}
+
+fn tile_el(exe: &str, i: usize, w: f32, h: f32, look: TileLook, p: &P, icon: Option<El>) -> El {
+    // One quiet colour on macOS, where the icons tell the apps apart.
+    let c = if p.mac.is_some() { if look == TileLook::Selected { p.accent } else { p.ink() } } else { color(i) };
     let name = setups::app_label(exe);
     let pad = 4.0;
     let (fill, border, bw) = match look {
+        TileLook::Normal if p.mac.is_some() => (c.alpha(0.05), c.alpha(0.12), 1.0),
+        TileLook::Selected if p.mac.is_some() => (c.alpha(0.12), c, 1.5),
+        TileLook::Placeholder if p.mac.is_some() => (c.alpha(0.0), c.alpha(0.10), 1.0),
+        TileLook::Ghost if p.mac.is_some() => (p.kit.c.bg_base, p.accent, 1.5),
         TileLook::Normal => (c.alpha(0.16), c.alpha(0.5), 1.0),
         TileLook::Selected => (c.alpha(0.28), c, 2.0),
         TileLook::Target => (p.accent.alpha(0.3), p.accent, 2.5),
@@ -309,16 +319,18 @@ fn tile_el(exe: &str, i: usize, w: f32, h: f32, look: TileLook, p: &P) -> El {
     let mut inner = col().w_full().h_full().center().gap(4.0).px(6.0);
     if look != TileLook::Placeholder {
         let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-        if h > 64.0 && w > 50.0 {
+        if let Some(icon) = icon.filter(|_| h > 64.0 && w > 50.0) {
+            inner = inner.child(icon);
+        } else if h > 64.0 && w > 50.0 {
             inner = inner.child(
                 el().size(30.0, 30.0).radius(9.0).fill(c).center().child(text(initial).font(TextStyle::new(15.0, 750.0)).color(crate::bar::color("#11111b", Color::BLACK))),
             );
         }
         let title = if name.is_empty() || exe.trim().is_empty() { "New app".to_string() } else { name };
-        inner = inner.child(text(title).font(TextStyle::new(if w > 120.0 { 14.0 } else { 12.0 }, 650.0)).color(Color::WHITE.alpha(0.95)).truncate());
+        inner = inner.child(text(title).font(TextStyle::new(if w > 120.0 && p.mac.is_none() { 14.0 } else if p.mac.is_some() { 12.5 } else { 12.0 }, if p.mac.is_some() { 500.0 } else { 650.0 })).color(p.ink().alpha(if p.mac.is_some() { 0.86 } else { 0.95 })).truncate());
         if look == TileLook::Target {
             inner = inner.child(text("Swap").font(TextStyle::new(11.0, 700.0)).color(p.accent));
-        } else if h > 90.0 && !exe.trim().is_empty() {
+        } else if h > 90.0 && !exe.trim().is_empty() && p.mac.is_none() {
             inner = inner.child(text(exe.trim().to_string()).font(TextStyle::new(11.0, 450.0)).color(Color::WHITE.alpha(0.55)).truncate());
         }
     }

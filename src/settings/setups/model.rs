@@ -39,9 +39,9 @@ pub(super) struct WsEdit {
 }
 
 pub(crate) struct SetupEdit {
-    pub(super) id: u64,
+    pub(in crate::settings) id: u64,
     pub(super) name: TextEdit,
-    pub(super) key: TextEdit,
+    pub(in crate::settings) key: TextEdit,
     /// How many monitors it's laid out for (at least 1).
     pub(super) monitors: usize,
     pub(super) workspaces: Vec<WsEdit>,
@@ -232,6 +232,11 @@ impl Editor {
     /// the primary).
     pub(super) fn connected(&self, m: usize) -> bool {
         self.count() <= 1 || m < self.screens.len()
+    }
+
+    /// Every program the setups name.
+    pub(in crate::settings) fn programs(&self) -> impl Iterator<Item = &String> {
+        self.list.iter().flat_map(|s| &s.workspaces).flat_map(|w| &w.apps).map(|a| &a.exe.text)
     }
 
     /// What monitor `m` is on this desktop: "Monitor 2 · right · primary".
