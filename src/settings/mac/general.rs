@@ -14,9 +14,11 @@ const LAYOUTS: [(LayoutKind, &str, &str); 3] = [
 ];
 
 pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
+    // Three cards with 10 between them and 10 inside, less a point for the ring.
+    let picture = (((s.mac.width() - 20.0) / 3.0) - 21.0).floor().max(60.0);
     let cards = LAYOUTS.iter().enumerate().fold(row().key("layouts").role("radiogroup").label("Layout").w_full().gap(10.0).items_stretch(), |r, (i, (kind, name, hint))| {
         let on = s.layout == i;
-        r.child(form::card(l, &format!("layout-{name}"), name, hint, on, form::layout_picture(l, *kind, 159.0, 86.0, on), move |s: &mut S, _| s.layout = i))
+        r.child(form::card(l, &format!("layout-{name}"), name, hint, on, form::layout_picture(l, *kind, picture, 86.0, on), move |s: &mut S, _| s.layout = i))
     });
     let max = s.workspaces.round() as usize;
     let basics = form::group(l, "basics", vec![

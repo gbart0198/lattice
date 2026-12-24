@@ -33,6 +33,7 @@ pub(super) const TITLEBAR: f32 = 50.0;
 const INSET: f32 = 8.0;
 /// The widest a pane's column gets, its margins included.
 const COLUMN: f32 = 616.0;
+const MARGIN: f32 = 28.0;
 /// How long after the last change it's saved.
 const SAVE_AFTER: f64 = 0.35;
 
@@ -63,6 +64,8 @@ pub(super) struct Extra {
     pub(super) setup_recorder: ShortcutRecorderState,
     pub(super) setup_recorded: Option<u64>,
     pub(super) new_window_open: bool,
+    /// How wide the pane's rows are, as last laid out (0 before that).
+    width: f32,
     /// The Mac apps' icons shown in the Apps pane.
     pub(super) app_icons: apps::AppIcons,
     auto: Auto,
@@ -124,6 +127,7 @@ fn keep_binds(s: &mut S) {
 fn reread(s: &mut S) {
     let mut fresh = super::init();
     fresh.tab = s.tab;
+    fresh.ed.room = s.ed.room;
     let auto = std::mem::take(&mut fresh.mac.auto);
     std::mem::swap(&mut fresh.mac, &mut s.mac);
     fresh.mac.auto = auto;
@@ -164,6 +168,11 @@ pub(super) fn sample_open(s: &mut S, tab: usize, name: &'static str) {
 }
 
 impl Extra {
+    /// How wide the pane's rows are: pictures are drawn to it.
+    pub(super) fn width(&self) -> f32 {
+        if self.width > 0.0 { self.width } else { COLUMN - 2.0 * MARGIN }
+    }
+
     fn flip(&mut self, name: &'static str) {
         if !self.open.remove(name) {
             self.open.insert(name);
@@ -425,7 +434,24 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .scroll_edge_fade(14.0)
         .items_center()
         .transition(Transition::opacity().combined(Transition::offset(0.0, 4.0)))
-        .child(col().w_full().max_w(COLUMN).px(28.0).pt(4.0).pb(28.0).gap(22.0).children(body));
+        .child(
+            col()
+                .key("column")
+                .w_full()
+                .max_w(COLUMN)
+                .px(MARGIN)
+                .pt(4.0)
+                .pb(28.0)
+                .gap(22.0)
+                .on_layout(|s: &mut S, [_, _, w, _]: [f32; 4]| {
+                    let w = w - 2.0 * MARGIN;
+                    if (s.mac.width - w).abs() > 0.5 {
+                        s.mac.width = w;
+                        s.ed.room = w;
+                    }
+                })
+                .children(body),
+        );
     let mut panel = col()
         .key("panel")
         .grow(1.0)
@@ -453,6 +479,9 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .h_full()
         .child(sidebar(s, &l, tab))
         .child(row().key("panel-frame").grow(1.0).min_w(0.0).h_full().py(INSET).pr(INSET).child(panel));
+    // The desktop shows through the frame, held back: it stays behind the panel, and quiet enough
+    // to read on.
+    let window = el().w_full().h_full().fill(l.sidebar.alpha(if l.dark { 0.42 } else { 0.38 })).child(window);
     rune_kit::root(el().w_full().h_full().system_material(SystemMaterial::Sidebar).fill(l.sidebar).child(window), overlays)
 }
 

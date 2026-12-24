@@ -7,7 +7,7 @@ use rune::tok::{space, type_};
 use rune::{Color, Cursor, El, Icon, Spring, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Combobox, ComboboxOption, IconButton, IconButtonVariant, Placement, Popover, Select, TextInput};
 
-use super::canvas::{SLIDE_GAP, SLIDE_W, canvas, color, defaults};
+use super::canvas::{SLIDE_GAP, canvas, color, defaults};
 use super::catalog;
 use super::io::{capture, restore};
 use super::model::{Editor, SetupEdit, setup_config, to_config, unique_name};
@@ -318,7 +318,7 @@ fn layout_section(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
     if p.mac.is_some() {
         // One row over the canvas: which monitor, how it tiles, and adding to it.
         let info = info(s, p, &d, kind, overlays);
-        let tools = row().key("setup-tools").h(48.0).pr(space::S2).gap(space::S2).center_y().child(monitor_bar(s, p)).child(info).child(el().grow(1.0)).child(layout_pick).child(add_picker(s, p, overlays));
+        let tools = row().key("setup-tools").w_full().min_h(48.0).py(6.0).pr(space::S2).gaps(4.0, space::S2).flex_wrap().center_y().child(monitor_bar(s, p)).child(info).child(el().grow(1.0)).child(layout_pick).child(add_picker(s, p, overlays));
         return section(p, "setup-layout", "", vec![ws_cards(s, p, overlays).pb(space::S3), tools, canvas, inspector(s, p)]);
     }
     let toolbar = row()
@@ -454,7 +454,8 @@ fn carousel(s: &S, p: &P, d: &Defaults, layout: Option<LayoutKind>) -> El {
             .child(canvas(s, p, &entry(0), d, 0, true))
             .child(monitor_dots(s, p));
     }
-    let pitch = SLIDE_W + SLIDE_GAP;
+    let slide_w = ed.slide_w();
+    let pitch = slide_w + SLIDE_GAP;
     // As tall as the tallest monitor's canvas.
     let tall = (0..n).map(|m| ed.canvas_for(m).h).fold(0.0, f32::max);
     let mut strip = row()
@@ -468,7 +469,7 @@ fn carousel(s: &S, p: &P, d: &Defaults, layout: Option<LayoutKind>) -> El {
         let live = m == ed.mon;
         let mut slide = col()
             .key(format!("slide-{m}"))
-            .size(SLIDE_W, tall)
+            .size(slide_w, tall)
             .center()
             .motion(SLIDE)
             .scale(if live { 1.0 } else { 0.9 })

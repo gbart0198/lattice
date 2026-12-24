@@ -93,6 +93,20 @@ pub fn may_control_windows() -> bool {
     super::ax::trusted(false)
 }
 
+/// What System Settings calls that permission: macOS 27 renamed it.
+pub fn control_permission() -> &'static str {
+    if macos_major() >= 27 { "Device Control and Data Access" } else { "Accessibility" }
+}
+
+/// macOS's major version: 27 for 27.2; 0 when it doesn't say.
+fn macos_major() -> u32 {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    let ok = unsafe { libc::sysctlbyname(c"kern.osproductversion".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+    let text = if ok { std::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or_default() } else { "" };
+    text.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
 /// Asks for it: macOS's own question the first time (which also puts lattice in the list), the
 /// list itself after that.
 pub fn ask_to_control_windows(again: bool) {
@@ -103,5 +117,13 @@ pub fn ask_to_control_windows(again: bool) {
     let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
     if let Err(e) = Command::new("open").arg(pane).spawn() {
         log::error!("open {pane}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_says_which_it_is() {
+        assert!(super::macos_major() >= 11, "{}", super::macos_major());
     }
 }

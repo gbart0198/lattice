@@ -58,9 +58,10 @@ pub(super) fn ensure_trusted() -> bool {
         if !ok {
             let bundle = super::update::running_bundle();
             let then = if bundle.is_some() { "lattice restarts by itself once you do." } else { "then start lattice again." };
+            let name = super::process::control_permission();
             let msg = format!(
-                "lattice needs the Accessibility permission to move and focus windows. Allow it in System Settings > \
-                 Privacy & Security > Accessibility (add the lattice binary, or the terminal you run it from); {then}"
+                "lattice needs a permission to move and focus windows. Allow it in System Settings > \
+                 Privacy & Security > {name} (add the lattice binary, or the terminal you run it from); {then}"
             );
             log::error!("macOS: {msg}");
             eprintln!("lattice: {msg}");
@@ -995,6 +996,7 @@ mod tests {
     fn live_window_hides_and_shows_in_one_move() {
         let pid: i32 = std::env::var("LATTICE_TEST_PID").expect("LATTICE_TEST_PID").parse().unwrap();
         assert!(ax::trusted(false), "needs Accessibility");
+        screens::prime();
         let id = *scan_app(pid).first().expect("the process has a window");
         let s = screens::scale();
         let px = |v: i32| (v as f64 * s) as i32;
@@ -1009,7 +1011,7 @@ mod tests {
         });
         let parked = *hid.last().unwrap();
         println!("hide: {hid:?}");
-        assert!(mostly_off_screen(parked, &screens::monitors()));
+        assert!(mostly_off_screen(parked, &screens::cached()));
         assert_eq!(hid, [home, parked], "hiding is one move");
 
         let shown = frames_during(id, || {
@@ -1030,7 +1032,7 @@ mod tests {
         });
         println!("show at a new tile: {moved:?}");
         assert_eq!(moved.last(), Some(&tile));
-        let mons = screens::monitors();
+        let mons = screens::cached();
         assert!(moved.iter().all(|r| *r == tile || mostly_off_screen(*r, &mons)), "nothing on screen but the new tile");
 
         // Handed to the next lattice and taken over: it doesn't move until it's shown.

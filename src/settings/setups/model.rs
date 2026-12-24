@@ -108,6 +108,8 @@ pub(crate) struct Editor {
     pub(super) primary: usize,
     next_id: u64,
     pub(super) capturing: bool,
+    /// How wide the page is, for the canvas to fit in. Only macOS's window says.
+    pub(crate) room: f32,
     /// The tiling dropdown, and the layout editor's help, open.
     pub(super) layout_open: bool,
     pub(super) info_open: bool,
@@ -135,6 +137,7 @@ impl Editor {
             screens,
             primary,
             next_id: 1,
+            room: f32::INFINITY,
             capturing: false,
             layout_open: false,
             info_open: false,

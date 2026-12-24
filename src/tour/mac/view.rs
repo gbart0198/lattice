@@ -59,7 +59,7 @@ fn lead(s: &Welcome, page: Page) -> String {
     match page {
         Page::Hello => "Open an app and its window finds its place.\nEverything else is a keystroke away.".into(),
         Page::Permission if s.trusted => "lattice can arrange your windows now.".into(),
-        Page::Permission => "macOS calls it Accessibility. It\u{2019}s how lattice\nmoves windows and hears your shortcuts.".into(),
+        Page::Permission => format!("macOS calls it {}.\nIt\u{2019}s how lattice moves windows and hears your shortcuts.", process::control_permission()),
         Page::Layout => format!("Start with one. {} goes to the next whenever you like.", keys::inline(&chord(s, "layout next", "alt+backslash"))),
         Page::Workspaces => "Work on one, messages on another. Switching is instant.".into(),
         Page::Launcher => "A few letters and Return. It finds files and open windows too.".into(),
@@ -318,7 +318,7 @@ fn launcher(s: &Welcome, scene: &mut Scene) {
     };
 }
 
-/// System Settings' Accessibility list in miniature: the switch to turn on, being turned on.
+/// System Settings' list for the permission in miniature: the switch to turn on, being turned on.
 fn switch_picture(s: &Welcome, l: &Look) -> El {
     let (w, h) = STAGE;
     let on = s.trusted || matches!(s.beat, 2 | 3);
@@ -356,7 +356,7 @@ fn switch_picture(s: &Welcome, l: &Look) -> El {
         .fill(if l.dark { hex("#1e1e21") } else { Color::WHITE })
         .border(0.75, ink.alpha(if l.dark { 0.14 } else { 0.10 }))
         .box_shadow(Shadow { y: 16.0, blur: 44.0, color: Color::BLACK.alpha(if l.dark { 0.55 } else { 0.18 }), ..Shadow::default() })
-        .child(row().h(48.0).px(16.0).gap(10.0).center_y().child(icon(&glyphs::PERSON, 20.0).color(l.accent)).child(text("Accessibility").font(ty::HEADLINE).color(l.text)))
+        .child(row().h(48.0).px(16.0).gap(10.0).center_y().child(icon(if process::control_permission() == "Accessibility" { &glyphs::PERSON } else { &glyphs::CONTROL }, 20.0).color(l.accent)).child(text(process::control_permission()).font(ty::HEADLINE).color(l.text)))
         .child(
             col()
                 .mx(14.0)

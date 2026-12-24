@@ -53,13 +53,24 @@ fn sync() {
     if show && !app.is_visible() {
         app.place(
             DisplayTarget::Primary,
-            OverlayPlacement::Edge { edge: if cfg!(target_os = "macos") { ScreenEdge::Top } else { ScreenEdge::Bottom }, margin: MARGIN, align: Align::End, inset: MARGIN },
+            if cfg!(target_os = "macos") {
+                OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: menu_bar() + 10.0, align: Align::End, inset: MARGIN }
+            } else {
+                OverlayPlacement::Edge { edge: ScreenEdge::Bottom, margin: MARGIN, align: Align::End, inset: MARGIN }
+            },
         );
         // Shown without taking focus from what you're doing.
         app.show();
     } else if !show && app.is_visible() {
         app.hide();
     }
+}
+
+/// The menu bar's height in points: an edge's margin counts from the screen's top, under it.
+fn menu_bar() -> f32 {
+    let monitors = crate::platform::win::monitors();
+    let primary = monitors.iter().find(|m| m.primary).or(monitors.first());
+    primary.map_or(0.0, |m| (m.work.y - m.rect.y).max(0) as f32 / m.scale)
 }
 
 fn ignore(s: &mut State) {

@@ -134,4 +134,9 @@ pub fn may_control_windows() -> bool {
     true
 }
 
+/// Only macOS has a permission for it.
+pub fn control_permission() -> &'static str {
+    ""
+}
+
 pub fn ask_to_control_windows(_again: bool) {}

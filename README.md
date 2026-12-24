@@ -177,7 +177,7 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
   it as long as they're left at their defaults; one you change is drawn as you wrote it.
 - **Permission.** lattice moves windows and reads keys through the Accessibility API. On the
   first start the welcome window asks you to allow it in System Settings → Privacy & Security →
-  Accessibility (for lattice.app, or for the terminal you start the binary from). lattice.app
+  Accessibility, which macOS 27 calls Device Control and Data Access (for lattice.app, or for the terminal you start the binary from). lattice.app
   restarts by itself once you allow it; a binary started from a terminal needs starting
   again. The release build is signed ad hoc, so macOS drops this permission (and Screen
   Recording) with every update: the updater clears the old entries, and the new version asks

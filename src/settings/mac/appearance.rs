@@ -11,10 +11,9 @@ use crate::layout::LayoutKind;
 use crate::mac::stage::{self, App, Border, Scene, Strip, Win};
 use crate::mac::{self, Look, form};
 
-/// As wide as the rows under it.
-const STAGE_W: f32 = 560.0;
-/// Lower while details are open, to leave them room: it stays above them as they scroll.
-const STAGE_H: (f32, f32) = (212.0, 164.0);
+/// The desktop's width and heights with all the room there is; narrower windows shrink it. Lower
+/// while details are open, to leave them room: it stays above them as they scroll.
+const STAGE: (f32, (f32, f32)) = (560.0, (212.0, 164.0));
 
 pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
     let pill = s.bar_style == 1;
@@ -63,16 +62,17 @@ pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
 /// The desktop as it's set, pinned over the pane's rows.
 pub(super) fn preview(s: &S, l: &Look) -> El {
     let detailed = ["indicator", "border", "colours"].iter().any(|d| s.mac.open.contains(d));
-    let stage_h = if detailed { STAGE_H.1 } else { STAGE_H.0 };
-    let k = STAGE_W / 1512.0; // against a 14-inch screen
+    let w = s.mac.width();
+    let stage_h = (if detailed { STAGE.1.1 } else { STAGE.1.0 } * (w / STAGE.0)).round();
+    let k = w / 1512.0; // against a 14-inch screen
     let kind = [LayoutKind::Dwindle, LayoutKind::Master, LayoutKind::Monocle][s.layout];
     let ratio = if kind == LayoutKind::Master { s.master_ratio } else { s.split_ratio };
     let pill = s.bar_style == 1;
     let top = if pill { s.pill_position } else { s.bar_position } == 0;
-    let reserve = if s.bar_enabled && !pill { stage::bar_h(STAGE_W) } else { 0.0 };
+    let reserve = if s.bar_enabled && !pill { stage::bar_h(w) } else { 0.0 };
     // Gaps a little larger than life, so a pixel or two can be told apart.
     let gaps = (s.gaps_inner * k * 1.6, s.gaps_outer * k * 1.6);
-    let rects = stage::tiles(kind, STAGE_W, stage_h, 3, gaps, ratio, if top { (reserve, 0.0) } else { (0.0, reserve) });
+    let rects = stage::tiles(kind, w, stage_h, 3, gaps, ratio, if top { (reserve, 0.0) } else { (0.0, reserve) });
     let apps = [App::Safari, App::Notes, App::Terminal];
     // The focused one last, so its outline is over its neighbours.
     let windows = (0..3).rev().map(|i| Win { id: i as u32, app: apps[i], rect: rects[i], tilt: 0.0, focused: i == 0, shown: true }).collect();
@@ -95,7 +95,7 @@ pub(super) fn preview(s: &S, l: &Look) -> El {
         Strip::Bar { top }
     };
     let scene = Scene {
-        w: STAGE_W,
+        w,
         h: stage_h,
         windows,
         border,

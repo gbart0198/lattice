@@ -18,9 +18,11 @@ const CANVAS_W: f32 = if cfg!(target_os = "macos") { 480.0 } else { 600.0 };
 const CANVAS_MAX_H: f32 = if cfg!(target_os = "macos") { 300.0 } else { 400.0 };
 /// With more than one monitor, the room for each in the carousel: smaller, so the ones either
 /// side peek in.
-pub(super) const SLIDE_W: f32 = if cfg!(target_os = "macos") { 400.0 } else { 460.0 };
+const SLIDE_W: f32 = if cfg!(target_os = "macos") { 400.0 } else { 460.0 };
 const SLIDE_H: f32 = if cfg!(target_os = "macos") { 260.0 } else { 300.0 };
 pub(super) const SLIDE_GAP: f32 = 18.0;
+/// What the arrows either side of the canvas take.
+const ARROWS: f32 = 76.0;
 /// How wide the grab area of a seam is.
 const SEAM: f32 = 14.0;
 /// Pointer travel before a press on a window counts as a drag.
@@ -57,8 +59,13 @@ impl Editor {
     /// The canvas for monitor `m`: big with one monitor, a carousel slide with more.
     pub(super) fn canvas_for(&self, m: usize) -> Canvas {
         let a = self.area(m);
-        let (w, h) = if self.count() > 1 { (SLIDE_W, SLIDE_H) } else { (CANVAS_W, CANVAS_MAX_H) };
+        let (w, h) = if self.count() > 1 { (self.slide_w(), SLIDE_H) } else { (CANVAS_W.min(self.room - ARROWS), CANVAS_MAX_H) };
         Canvas::new((a.w, a.h), w, h)
+    }
+
+    /// How wide a monitor is in the carousel: with room for its neighbours to peek in.
+    pub(super) fn slide_w(&self) -> f32 {
+        SLIDE_W.min(self.room - ARROWS - 40.0)
     }
 
     /// The canvas for the monitor shown.

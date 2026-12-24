@@ -326,7 +326,7 @@ fn main() {
     }
     if has("--restore") {
         if !process::may_control_windows() {
-            eprintln!("lattice isn't allowed to move windows: turn it on in System Settings > Privacy & Security > Accessibility");
+            eprintln!("lattice isn't allowed to move windows: turn it on in System Settings > Privacy & Security > {}", process::control_permission());
             std::process::exit(1);
         }
         shared::recover_hidden_from_last_run();

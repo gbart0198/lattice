@@ -150,7 +150,8 @@ desktop: `target/debug/lattice --settings --scene bar --theme light --snap out.p
 `--launcher-preview --scene typing`, `--bar-preview` and `--update-preview`; `--script s.json
 --video out.mp4` plays one through (set `LATTICE_CONFIG` to a scratch copy). Hiding and showing
 windows is checked on one real window by the ignored test `live_window_hides_and_shows_in_one_move`
-(`platform/macos/win.rs`); the screen has to be unlocked. For test windows use apps that
+(`platform/macos/win.rs`); the screen has to be unlocked, and another window manager rescues
+parked windows, so give it a floating-level panel or quit that one first. For test windows use apps that
 don't reopen the user's documents (Chess, Calculator floats), not TextEdit or Preview.
 
 ### What the CLI can't reach
