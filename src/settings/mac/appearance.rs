@@ -131,7 +131,6 @@ fn swatches(s: &S, l: &Look) -> El {
 fn border_details(s: &S, l: &Look) -> Vec<El> {
     vec![form::group(l, "border-more", vec![
         form::slider(l, "border-w", "Width", None, s.border_width, (0.0, 8.0), 1.0, px(s.border_width), |s: &mut S, v| s.border_width = v),
-        form::slider(l, "border-r", "Corner radius", None, s.border_radius, (0.0, 30.0), 1.0, px(s.border_radius), |s: &mut S, v| s.border_radius = v),
         form::slider(l, "glow", "Glow", None, s.glow, (0.0, 40.0), 1.0, px(s.glow), |s: &mut S, v| s.glow = v),
         form::slider(l, "glow-op", "Glow strength", None, s.glow_opacity, (0.0, 1.0), 0.05, pct(s.glow_opacity), |s: &mut S, v| s.glow_opacity = v),
         hex_row(l, "border-hex", "Custom colour", &s.border_color, |s| &mut s.border_color),

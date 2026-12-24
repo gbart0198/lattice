@@ -60,6 +60,12 @@ impl Cf {
     }
 
     /// The items of an array, each retained.
+    pub fn f64(&self) -> Option<f64> {
+        let mut n = 0f64;
+        let is_number = unsafe { CFGetTypeID(self.ptr()) == CFNumberGetTypeID() };
+        (is_number && unsafe { CFNumberGetValue(self.ptr(), kCFNumberDoubleType, &mut n as *mut f64 as *mut c_void) } != 0).then_some(n)
+    }
+
     pub fn array(&self) -> Vec<Cf> {
         if !self.is(unsafe { CFArrayGetTypeID() }) {
             return Vec::new();
@@ -120,7 +126,6 @@ pub fn to_string(s: CFStringRef) -> Option<String> {
     }
 }
 
-#[cfg(test)]
 pub fn number(n: i64) -> Cf {
     let p = unsafe { CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &n as *const i64 as *const c_void) };
     Cf::owned(p).expect("CFNumberCreate")
@@ -132,7 +137,6 @@ pub fn boolean(b: bool) -> Cf {
 }
 
 /// A CFArray holding `items`.
-#[cfg(test)]
 pub fn array(items: &[&Cf]) -> Cf {
     let ptrs: Vec<CFTypeRef> = items.iter().map(|c| c.ptr()).collect();
     let p = unsafe { CFArrayCreate(kCFAllocatorDefault, ptrs.as_ptr(), ptrs.len() as CFIndex, &kCFTypeArrayCallBacks) };

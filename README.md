@@ -433,7 +433,8 @@ shows the blur alone, 1.0 is opaque, and leaving it unset keeps each surface's o
 
 The focused window gets a glowing rounded frame, drawn by Rune on a transparent, click-through
 overlay that lattice keeps wrapped around the window. Set it up in `[border]`: `color`,
-`width`, `radius` (Windows 11 windows use 8), `glow` (blur size in pixels, 0 for a flat line)
+`width`, `radius` (Windows 11 windows use 8; on macOS, leaving it at 8 follows each window's own
+corners), `glow` (blur size in pixels, 0 for a flat line)
 and `glow_opacity`.
 
 ### Animations

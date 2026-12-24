@@ -2063,7 +2063,7 @@ impl Wm {
         });
         let placed = target.and_then(|h| {
             let scale = self.monitors.get(self.windows[&h].mon).map(|m| m.info.scale).unwrap_or(1.0);
-            Some((win::frame_rect(h)?, scale))
+            Some((win::frame_rect(h)?, scale, win::corner_radius(h)))
         });
         if let Some(b) = self.border.as_mut() {
             b.set(placed);

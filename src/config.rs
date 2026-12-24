@@ -326,7 +326,8 @@ pub struct Border {
     pub enabled: bool,
     /// Line width, logical pixels.
     pub width: f32,
-    /// Corner radius; Windows 11 windows use 8.
+    /// Corner radius; Windows 11 windows use 8. Left at that, it follows each window's own
+    /// corners on macOS (`corner`).
     pub radius: f32,
     pub color: String,
     /// Glow blur size in logical pixels; 0 draws a flat line.
@@ -342,6 +343,12 @@ impl Default for Border {
 }
 
 impl Border {
+    /// The radius to draw around a window whose own is `window` (None where the system doesn't
+    /// say): that one, unless `radius` was changed from its default.
+    pub fn corner(&self, window: Option<f32>) -> f32 {
+        window.filter(|_| self.radius == Border::default().radius).unwrap_or(self.radius)
+    }
+
     /// How far the overlay extends past the window on each side, in logical pixels.
     pub fn margin(&self) -> f32 {
         if self.glow > 0.0 { self.glow * 1.5 } else { 1.0 }

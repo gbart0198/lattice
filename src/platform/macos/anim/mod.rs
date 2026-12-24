@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2::{MainThreadMarker, class, msg_send};
+use objc2_app_kit::NSWindow;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::ffi::*;
-use super::{main_async, screens};
+use super::{main_async, overlay, screens};
 use crate::anim::{Backend, Path, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::{self, Faded}};
@@ -42,8 +42,6 @@ pub fn slides_workspaces() -> bool {
 
 /// NSFloatingWindowLevel, as the focus border; the launcher and bar stay above.
 const LEVEL: isize = 3;
-/// CanJoinAllSpaces | Stationary | IgnoresCycle.
-const ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
 
 #[derive(Default)]
 pub struct Native {
@@ -324,19 +322,7 @@ fn with_overlay(mtm: MainThreadMarker, f: impl FnOnce(&mut Overlay)) {
 
 fn create(mtm: MainThreadMarker) -> Overlay {
     let rect = screens::cocoa_rect(desktop());
-    let window = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false);
-        w.setReleasedWhenClosed(false);
-        w
-    };
-    window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
-    window.setIgnoresMouseEvents(true);
-    window.setHasShadow(false);
-    window.setLevel(LEVEL);
-    // Up and gone at once: AppKit would otherwise pick a way for it to appear.
-    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-    window.setCollectionBehavior(NSWindowCollectionBehavior(ON_EVERY_SPACE));
+    let window = overlay::window(mtm, rect, LEVEL);
     let view = window.contentView().expect("a window has a content view");
     view.setWantsLayer(true);
     let root: Retained<AnyObject> = unsafe { msg_send![&*view, layer] };

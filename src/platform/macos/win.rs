@@ -250,6 +250,11 @@ pub fn is_minimized(id: WindowId) -> bool {
     el(id).and_then(|el| el.bool("AXMinimized")).unwrap_or(false)
 }
 
+/// How round the window's corners are (points), for the focus border to follow.
+pub fn corner_radius(id: WindowId) -> Option<f32> {
+    Some(super::corners::radius(id))
+}
+
 /// macOS has no maximized state (zoom only resizes); its native full screen is another Space.
 pub fn is_maximized(_: WindowId) -> bool {
     false

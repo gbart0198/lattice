@@ -150,8 +150,8 @@ app_display = "icons"
 # A transparent, click-through overlay that lattice keeps wrapped around the focused window.
 [border]
 enabled = true
-# Line width and corner radius in logical pixels. Windows 11 windows have 8 px corners; macOS
-# windows are rounder (about 10-16 px, depending on the app).
+# Line width and corner radius in logical pixels. Windows 11 windows have 8 px corners; on macOS
+# this default follows each window's own corners, and any other radius is used as written.
 width = 2
 radius = 8
 # On macOS this default means your Mac's accent colour; any other colour is drawn as written.

@@ -76,6 +76,12 @@ pub fn is_minimized(hwnd: Hwnd) -> bool {
     unsafe { IsIconic(h(hwnd)).as_bool() }
 }
 
+/// How round the window's corners are, where the system says; Windows' are all the same, which
+/// is what `[border] radius` starts at.
+pub fn corner_radius(_: Hwnd) -> Option<f32> {
+    None
+}
+
 pub fn is_maximized(hwnd: Hwnd) -> bool {
     unsafe { IsZoomed(h(hwnd)).as_bool() }
 }

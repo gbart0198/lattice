@@ -8,28 +8,26 @@ use std::ffi::c_void;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2::{MainThreadMarker, class, msg_send};
+use objc2_app_kit::NSWindow;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::ffi::*;
-use super::{main_async, screens};
+use super::{main_async, overlay, screens};
 use crate::border::{Geometry, fill, frame_rgb, strip_rects};
 use crate::config;
 use crate::layout::Rect;
 
 /// NSFloatingWindowLevel: above every app's normal windows, under menus and the bar.
 const LEVEL: isize = 3;
-/// CanJoinAllSpaces | Stationary | IgnoresCycle.
-const ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
 
 pub struct Border {
     cfg: config::Border,
     rgb: [u8; 3],
     /// Where the overlay is (pixels), while shown.
     at: Option<Rect>,
-    /// The overlay size and scale the strips were last painted for.
-    painted: Option<(i32, i32, u32)>,
+    /// The overlay size, scale and corner radius the strips were last painted for.
+    painted: Option<(i32, i32, u32, u32)>,
 }
 
 /// One strip's pixels (premultiplied BGRA) and where it sits in the overlay.
@@ -46,10 +44,10 @@ impl Border {
         Some(Border { rgb: frame_rgb(&cfg), cfg, at: None, painted: None })
     }
 
-    /// Frames `frame` (a window's frame, pixels, on a monitor at `scale`), or hides the
-    /// border for `None`. Repaints only when the size or scale changed; a move just moves it.
-    pub fn set(&mut self, target: Option<(Rect, f32)>) {
-        let Some((frame, scale)) = target else {
+    /// Frames `frame` (a window's frame, pixels, on a monitor at `scale`, with its corner radius), or hides the
+    /// border for `None`. Repaints only when the size, scale or corners changed; a move just moves it.
+    pub fn set(&mut self, target: Option<(Rect, f32, Option<f32>)>) {
+        let Some((frame, scale, corner)) = target else {
             if self.at.take().is_some() {
                 main_async(|_| WINDOW.with(|w| w.borrow().as_ref().map(|o| o.window.orderOut(None))).unwrap_or(()));
             }
@@ -61,10 +59,10 @@ impl Border {
             self.rgb = rgb;
             self.painted = None;
         }
-        let g = Geometry::new(&self.cfg, scale);
+        let g = Geometry::new(&self.cfg, scale, corner);
         let m = g.margin;
         let outer = Rect::new(frame.x - m, frame.y - m, frame.w + 2 * m, frame.h + 2 * m);
-        let size = (outer.w, outer.h, scale.to_bits());
+        let size = (outer.w, outer.h, scale.to_bits(), g.radius.to_bits());
         if outer.w <= 0 || outer.h <= 0 || (self.at == Some(outer) && self.painted == Some(size)) {
             return;
         }
@@ -105,19 +103,7 @@ thread_local! {
 
 fn create(mtm: MainThreadMarker) -> Overlay {
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
-    let window = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false);
-        w.setReleasedWhenClosed(false);
-        w
-    };
-    window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
-    window.setIgnoresMouseEvents(true);
-    window.setHasShadow(false);
-    window.setLevel(LEVEL);
-    // Up and gone at once: AppKit would otherwise pick a way for it to appear.
-    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-    window.setCollectionBehavior(NSWindowCollectionBehavior(ON_EVERY_SPACE));
+    let window = overlay::window(mtm, rect, LEVEL);
     let view = window.contentView().expect("a window has a content view");
     view.setWantsLayer(true);
     let strips = std::array::from_fn(|_| {
@@ -202,7 +188,7 @@ pub fn preview(cfg: config::Border) {
     let frame = Rect::new(m.work.x + (m.work.w - w) / 2, m.work.y + (m.work.h - h) / 2, w, h);
     let Some(mut border) = Border::new(config::Border { enabled: true, ..cfg }) else { return };
     // Queued for the main thread, which the event loop below runs.
-    border.set(Some((frame, m.scale)));
+    border.set(Some((frame, m.scale, None)));
     app.run();
     drop(border);
 }

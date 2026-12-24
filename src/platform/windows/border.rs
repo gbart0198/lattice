@@ -92,8 +92,8 @@ impl Border {
     /// Frames `frame` (a window's visible frame, physical pixels, on a monitor at `scale`), or
     /// hides the border for `None`. Repaints only when the frame's size or scale changed; a
     /// move just moves the strips.
-    pub fn set(&mut self, target: Option<(Rect, f32)>) {
-        let Some((frame, scale)) = target else {
+    pub fn set(&mut self, target: Option<(Rect, f32, Option<f32>)>) {
+        let Some((frame, scale, corner)) = target else {
             if self.at.take().is_some() {
                 for h in self.strips {
                     unsafe {
@@ -103,7 +103,7 @@ impl Border {
             }
             return;
         };
-        let g = Geometry::new(&self.cfg, scale);
+        let g = Geometry::new(&self.cfg, scale, corner);
         let m = g.margin;
         let outer = Rect::new(frame.x - m, frame.y - m, frame.w + 2 * m, frame.h + 2 * m);
         let size = (outer.w, outer.h, scale.to_bits());
@@ -225,7 +225,7 @@ pub fn preview(cfg: config::Border) {
     let (w, h) = (m.work.w * 3 / 5, m.work.h * 3 / 5);
     let frame = Rect::new(m.work.x + (m.work.w - w) / 2, m.work.y + (m.work.h - h) / 2, w, h);
     let Some(mut border) = Border::new(config::Border { enabled: true, ..cfg }) else { return };
-    border.set(Some((frame, m.scale)));
+    border.set(Some((frame, m.scale, None)));
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

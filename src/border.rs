@@ -38,10 +38,11 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(cfg: &config::Border, scale: f32) -> Self {
+    /// `corner` is the window's own corner radius (logical pixels), where the system says.
+    pub fn new(cfg: &config::Border, scale: f32, corner: Option<f32>) -> Self {
         let glowing = cfg.glow > 0.0 && cfg.glow_opacity > 0.0;
         let width = (cfg.width * scale).max(0.0);
-        let radius = (cfg.radius * scale).max(0.0);
+        let radius = (cfg.corner(corner) * scale).max(0.0);
         let glow = if glowing { (cfg.glow * scale).ceil() } else { 0.0 };
         let inner = if glowing { (cfg.glow * 0.3 * scale).ceil() } else { 0.0 };
         let margin = (cfg.margin() * scale).round() as i32;
@@ -142,7 +143,7 @@ mod tests {
     fn nothing_drawn_where_strips_skip() {
         let cfg = config::Border { glow: 14.0, width: 3.0, radius: 24.0, ..Default::default() };
         for scale in [1.0, 1.5, 2.0] {
-            let g = Geometry::new(&cfg, scale);
+            let g = Geometry::new(&cfg, scale, None);
             let (w, h) = (900, 700);
             let c = (w as f32 / 2.0, h as f32 / 2.0);
             let half = (c.0 - g.margin as f32, c.1 - g.margin as f32);
@@ -157,9 +158,17 @@ mod tests {
 
     #[test]
     fn frame_is_solid_on_the_edge_and_glow_fades() {
-        let g = Geometry::new(&config::Border::default(), 1.0);
+        let g = Geometry::new(&config::Border::default(), 1.0, None);
         assert!(g.alpha(-1.0) > 0.99, "inside the frame line");
         assert!(g.alpha(2.0) > g.alpha(8.0));
         assert_eq!(g.alpha(g.glow + 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_corner_follows_the_window_until_it_is_set() {
+        let default = config::Border::default();
+        assert_eq!((default.corner(Some(16.0)), default.corner(Some(0.0)), default.corner(None)), (16.0, 0.0, 8.0));
+        let set = config::Border { radius: 12.0, ..default };
+        assert_eq!(set.corner(Some(16.0)), 12.0);
     }
 }
