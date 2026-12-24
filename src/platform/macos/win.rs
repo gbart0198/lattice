@@ -660,12 +660,8 @@ pub fn parked() -> Vec<(WindowId, Rect)> {
 }
 
 /// A window the last lattice left parked, which goes to `home` when shown. It stays parked: the
-/// WM hides it again with its workspace, which moves nothing. False when lattice can't take it
-/// (it may not move windows).
+/// WM hides it again with its workspace, which moves nothing. False where that can't be done.
 pub fn take_over(id: WindowId, home: Rect) -> bool {
-    if !ax::trusted(false) {
-        return false;
-    }
     lock(&HANDED).insert(id, home);
     true
 }

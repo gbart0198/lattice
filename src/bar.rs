@@ -296,7 +296,7 @@ fn workspace_pill(s: &State, t: &Theme, ws: &shared::WsInfo, height: f32) -> El 
         let gap = if c.app_display == "icons" { 5.0 } else { 8.0 };
         let apps = ws.apps.iter().fold(row().gap(gap).center_y(), |r, a| r.child(app_chip(s, a, app_color)));
         // The other workspaces' icons step back in the system look.
-        pill = pill.child(if t.system && !ws.focused { apps.opacity(0.7) } else { apps });
+        pill = pill.child(if t.system && !ws.focused { apps.opacity(0.8) } else { apps });
     }
     pill
 }
@@ -347,7 +347,21 @@ fn layout_button(t: &Theme, layout: &str, height: f32) -> El {
         .child(diagram)
 }
 
+/// A reading; padded to two digits, except in the system look, whose figures are all one width
+/// and which gives them room instead (`stat`).
+fn percent(t: &Theme, v: impl std::fmt::Display) -> String {
+    if t.system { format!("{v}%") } else { format!("{v:>2}%") }
+}
+
 fn stat(t: &Theme, label: &str, value: String) -> El {
+    if t.system {
+        let size = cfg().font_size;
+        return row()
+            .gap(5.0)
+            .center_y()
+            .child(text(label.to_string()).font(TextStyle::new(size - 1.0, 400.0)).color(t.muted))
+            .child(text(value).min_w(size * 2.1).font(TextStyle::new(size, 500.0).features("'tnum' 1")).color(t.fg));
+    }
     let size = cfg().font_size;
     row()
         .gap(4.0)
@@ -390,17 +404,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut stats = row().gap(14.0).center_y();
     if c.show_cpu {
-        stats = stats.child(stat(t, "CPU", format!("{:>2}%", s.sys.cpu)));
+        stats = stats.child(stat(t, "CPU", percent(t, s.sys.cpu)));
     }
     if c.show_memory {
-        stats = stats.child(stat(t, "MEM", format!("{:>2}%", s.sys.mem)));
+        stats = stats.child(stat(t, "MEM", percent(t, s.sys.mem)));
     }
     if c.show_battery
         && let Some((pct, charging)) = s.sys.battery
     {
         stats = stats.child(stat(t, if charging { "AC" } else { "BAT" }, format!("{pct}%")));
     }
-    stats = stats.child(text(s.sys.clock.clone()).font(TextStyle::new(c.font_size, 650.0).features("'tnum' 1")).color(t.fg));
+    stats = stats.child(text(s.sys.clock.clone()).font(TextStyle::new(c.font_size, if t.system { 500.0 } else { 650.0 }).features("'tnum' 1")).color(t.fg));
     let right = row()
         .gap(14.0)
         .center_y()

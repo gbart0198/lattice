@@ -380,6 +380,18 @@ fn sample_apps() -> Vec<platform::App> {
 }
 
 fn sample_setups() -> Vec<SetupEntry> {
+    let mut list = made_up_setups();
+    if cfg!(target_os = "macos") {
+        // The same ones, with apps every Mac has.
+        let ours = ["1: Safari, Terminal, Notes  ·  2: Mail  ·  3: Messages", "1: Notes, Music, Reminders", "4: Notes, Mail", "1: Photos, Safari, Messages  ·  2: Music"];
+        for (e, detail) in list.iter_mut().zip(ours) {
+            e.detail = detail.into();
+        }
+    }
+    list
+}
+
+fn made_up_setups() -> Vec<SetupEntry> {
     // One screen, or (Streaming) two side by side.
     let one = [[0.0, 0.0, 1.0, 1.0]];
     let t = |v: &[[f32; 4]]| crate::setups::Thumb { aspect: 1.9, screens: one.to_vec(), tiles: v.to_vec() };

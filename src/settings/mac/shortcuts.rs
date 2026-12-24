@@ -1,6 +1,6 @@
 //! Shortcuts: the handful worth learning first, in words with their keys, and every other one
-//! behind "All shortcuts", grouped. Clicking a row opens it: record new keys, change what they
-//! do, or remove it. Runs over the workspaces ("Switch to workspace 1 to 9") are one row.
+//! behind "More shortcuts", grouped. Clicking a row opens it: record new keys, change what they
+//! do, or remove it. Runs of them ("Switch to a workspace", 1 to 9; "Move focus", the arrows) are one row.
 
 use rune::{Cursor, El, PhysicalKeyCode, Shortcut, ShortcutError, TextEdit, Transition, Tx, col, icon, row, text};
 use rune_kit::{ShortcutRecorder, ShortcutRecorderState, TextInput};
@@ -11,15 +11,42 @@ use crate::mac::keys::{self, Group, Size};
 use crate::mac::{Look, form, glyphs, ty};
 
 /// The first few, by command.
-const FIRST: [&str; 6] = ["launcher", "window-search", "layout next", "toggle-fullscreen", "close", "settings"];
+const FIRST: [&str; 5] = ["launcher", "window-search", "layout next", "toggle-fullscreen", "close"];
 /// Commands that take a workspace's number.
 const NUMBERED: [&str; 3] = ["workspace", "move-to-workspace", "move-to-workspace-silent"];
+/// Commands that take a direction.
+const DIRECTED: [&str; 2] = ["focus", "move-window"];
+const ARROWS: [&str; 4] = ["left", "up", "down", "right"];
+
+/// The rows that stand for several keybinds: `NUMBERED`, then `DIRECTED`. What each is called,
+/// and its name among the things that are open.
+const RUNS: [(&str, &str); 5] = [
+    ("Switch to a workspace", "run-switch"),
+    ("Move window to a workspace", "run-move"),
+    ("Send window and stay", "run-send"),
+    ("Move focus", "run-focus"),
+    ("Move window", "run-swap"),
+];
+/// The ones among the first few, in order.
+const FIRST_RUNS: [usize; 4] = [3, 4, 0, 1];
 
 /// What a row stands for.
 enum Row {
     One(usize),
-    /// Keybinds for workspaces `first` to `last`, on the same modifiers.
+    /// Keybinds for each workspace, or each direction, on the same modifiers (`RUNS`).
     Run { family: usize, binds: Vec<usize> },
+}
+
+/// Which run a keybind belongs to, if its key is what it's about: 3 for workspace 3, the left
+/// arrow for left.
+fn run_of(b: &Bind) -> Option<usize> {
+    let key = b.chord.text.trim().rsplit('+').next()?.to_ascii_lowercase();
+    if let Some((family, n)) = numbered(&b.command.text) {
+        return (key == n.to_string()).then_some(family);
+    }
+    let (head, dir) = b.command.text.trim().split_once(' ')?;
+    let family = DIRECTED.iter().position(|c| c.eq_ignore_ascii_case(head))?;
+    (ARROWS.contains(&key.as_str()) && dir.trim().eq_ignore_ascii_case(&key)).then_some(NUMBERED.len() + family)
 }
 
 /// "move-to-workspace 3" as (which of `NUMBERED`, 3).
@@ -42,16 +69,10 @@ fn rows(binds: &[Bind]) -> Vec<(Group, Row)> {
             continue;
         }
         let group = keys::describe(&binds[i].command.text).0;
-        if let Some((family, _)) = numbered(&binds[i].command.text) {
+        if let Some(family) = run_of(&binds[i]) {
             let mods = modifiers(&binds[i].chord.text);
-            let run: Vec<usize> = (i..binds.len())
-                .filter(|&k| {
-                    // "alt+3" for workspace 3: the key is the number.
-                    let b = &binds[k];
-                    numbered(&b.command.text).is_some_and(|(f, n)| f == family && modifiers(&b.chord.text) == mods && b.chord.text.trim().rsplit('+').next() == Some(n.to_string().as_str()))
-                })
-                .collect();
-            if run.len() >= 3 && run[0] == i {
+            let run: Vec<usize> = (i..binds.len()).filter(|&k| run_of(&binds[k]) == Some(family) && modifiers(&binds[k].chord.text) == mods).collect();
+            if run.len() >= 3 && !taken[run[1]] {
                 run.iter().for_each(|&k| taken[k] = true);
                 out.push((group, Row::Run { family, binds: run }));
                 continue;
@@ -65,24 +86,22 @@ fn rows(binds: &[Bind]) -> Vec<(Group, Row)> {
 pub(super) fn pane(s: &S, l: &Look) -> Vec<El> {
     let all = rows(&s.binds);
     let mut first = Vec::new();
-    for command in FIRST {
-        if let Some(i) = s.binds.iter().position(|b| b.command.text.trim().eq_ignore_ascii_case(command)) {
-            first.push(bind_row(s, l, i));
-        }
+    let single = |command: &str| s.binds.iter().position(|b| b.command.text.trim().eq_ignore_ascii_case(command));
+    // The launcher and window search, then getting around, then the window itself.
+    first.extend(FIRST[..2].iter().filter_map(|c| single(c)).map(|i| bind_row(s, l, i)));
+    for want in FIRST_RUNS {
+        first.extend(all.iter().filter_map(|(_, r)| match r {
+            Row::Run { family, binds } if *family == want => Some(run_row(s, l, *family, binds)),
+            _ => None,
+        }));
     }
-    for (_, r) in &all {
-        if let Row::Run { family, binds } = r
-            && *family < 2
-        {
-            first.push(run_row(s, l, *family, binds));
-        }
-    }
+    first.extend(FIRST[2..].iter().filter_map(|c| single(c)).map(|i| bind_row(s, l, i)));
     let open = s.mac.open.contains("shortcuts") || s.mac.bind_open.is_some_and(|id| s.binds.iter().any(|b| b.id == id && !FIRST.contains(&b.command.text.trim())));
     let shown = |r: &Row| match r {
         Row::One(i) => !FIRST.iter().any(|c| s.binds[*i].command.text.trim().eq_ignore_ascii_case(c)) || s.binds.iter().position(|b| b.command.text.trim().eq_ignore_ascii_case(s.binds[*i].command.text.trim())) != Some(*i),
-        Row::Run { family, .. } => *family >= 2,
+        Row::Run { family, .. } => !FIRST_RUNS.contains(family),
     };
-    let more = form::more(l, "shortcuts", "All shortcuts", "Windows, workspaces, layout and your own", open, |s: &mut S| s.mac.flip("shortcuts"), || {
+    let more = form::more(l, "shortcuts", "More shortcuts", "Displays, sizes, lattice itself and your own", open, |s: &mut S| s.mac.flip("shortcuts"), || {
         let mut out = Vec::new();
         for g in Group::ALL {
             let list: Vec<El> = all
@@ -139,7 +158,7 @@ fn bind_row(s: &S, l: &Look, i: usize) -> El {
             tx.animated();
         })
         .child(text(words).font(ty::BODY_MEDIUM).color(l.text).grow(1.0).shrink().truncate())
-        .child(if b.chord.text.trim().is_empty() { text("No keys").font(ty::CAPTION).color(l.tertiary) } else { keys::chord(l, &b.chord.text, Size::Small) });
+        .child(if b.chord.text.trim().is_empty() { text("No keys").font(ty::CAPTION).color(l.secondary) } else { keys::chord(l, &b.chord.text, Size::Small) });
     let mut out = col().key(format!("bind-{id}")).w_full().child(head);
     if open {
         out = out.child(editor(s, l, i));
@@ -190,7 +209,10 @@ fn editor(s: &S, l: &Look, i: usize) -> El {
             s.binds.retain(|b| b.id != id);
             s.mac.bind_open = None;
         })))
-        .child(row().w_full().gap(12.0).center_y().child(label("Does")).child(command.grow(1.0).shrink()))
+        .child(row().w_full().gap(12.0).center_y().child(label("Does")).child(command.grow(1.0).shrink()).child(form::button(l, "done", "Done", form::Weight::Plain, |s: &mut S, tx: &mut Tx| {
+            s.mac.bind_open = None;
+            tx.animated();
+        })))
 }
 
 /// A setup's shortcut, recorded the same way.
@@ -226,15 +248,19 @@ pub(super) fn follow_setup(s: &mut S) {
     }
 }
 
-/// "Switch to workspace 1 to 9", opening into its rows.
+/// A run of keybinds, opening into its rows.
 fn run_row(s: &S, l: &Look, family: usize, binds: &[usize]) -> El {
-    let name = ["run-switch", "run-move", "run-send"][family];
-    let words = ["Switch to a workspace", "Move a window to a workspace", "Send a window and stay"][family];
+    let (words, name) = RUNS[family];
     let open = s.mac.open.contains(name);
-    let number = |i: usize| numbered(&s.binds[i].command.text).map_or(0, |n| n.1);
-    let (lo, hi) = (binds.iter().map(|i| number(*i)).min().unwrap_or(1), binds.iter().map(|i| number(*i)).max().unwrap_or(9));
     let mods = modifiers(&s.binds[binds[0]].chord.text).to_string();
-    let caps = keys::caps(&mods).iter().fold(row().gap(4.0).center_y(), |r, k| r.child(keys::cap(l, k, Size::Small, false))).child(keys::cap(l, &format!("{lo} – {hi}"), Size::Small, false));
+    let mut caps = keys::caps(&mods);
+    if family < NUMBERED.len() {
+        let numbers: Vec<usize> = binds.iter().filter_map(|i| numbered(&s.binds[*i].command.text)).map(|n| n.1).collect();
+        caps.push(format!("{} – {}", numbers.iter().min().unwrap_or(&1), numbers.iter().max().unwrap_or(&9)));
+    } else {
+        caps.push("← ↑ ↓ →".into());
+    }
+    let caps = caps.iter().fold(row().gap(4.0).center_y(), |r, k| r.child(keys::cap(l, k, Size::Small, false)));
     let head = row()
         .key("head")
         .role("button")
@@ -368,5 +394,15 @@ mod tests {
         assert!(matches!(&got[0].1, Row::Run { family: 0, binds } if binds.len() == 9));
         assert!(matches!(got[1].1, Row::One(9)));
         assert!(matches!(got[2].1, Row::One(10)));
+    }
+
+    #[test]
+    fn the_arrows_fold_into_one_row() {
+        let bind = |chord: &str, command: &str| Bind { id: 0, chord: TextEdit::new(chord), command: TextEdit::new(command) };
+        let binds: Vec<Bind> = ["left", "down", "up", "right"].iter().map(|d| bind(&format!("alt+{d}"), &format!("focus {d}"))).chain([bind("alt+h", "focus left")]).collect();
+        let got = rows(&binds);
+        assert_eq!(got.len(), 2);
+        assert!(matches!(&got[0].1, Row::Run { family: 3, binds } if binds.len() == 4));
+        assert!(matches!(got[1].1, Row::One(4)), "another key for the same thing is its own row");
     }
 }

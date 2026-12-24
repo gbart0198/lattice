@@ -74,7 +74,7 @@ impl Look {
             raised: pick("#222225", "#ffffff"),
             separator: ink.alpha(if dark { 0.075 } else { 0.075 }),
             text: ink.alpha(if dark { 0.93 } else { 0.88 }),
-            secondary: ink.alpha(if dark { 0.54 } else { 0.54 }),
+            secondary: ink.alpha(if dark { 0.56 } else { 0.62 }),
             tertiary: ink.alpha(if dark { 0.32 } else { 0.34 }),
             control: ink.alpha(if dark { 0.075 } else { 0.05 }),
             control_hover: ink.alpha(if dark { 0.12 } else { 0.085 }),

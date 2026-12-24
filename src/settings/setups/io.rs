@@ -202,9 +202,10 @@ fn parse_capture(v: &serde_json::Value) -> Result<Vec<CapturedWs>, String> {
 
 /// Saves, then asks the running lattice to restore `name` (the Apply button).
 pub(super) fn restore(s: &mut S, name: String) {
-    match crate::settings::save(s) {
-        Ok(_) => {
-            s.status = format!("Applying \u{201c}{name}\u{201d}…");
+    let saved = if cfg!(target_os = "macos") { crate::settings::mac::save_now(s) } else { crate::settings::save(s).map(|_| ()) };
+    match saved {
+        Ok(()) => {
+            s.status = format!("{} \u{201c}{name}\u{201d}…", if cfg!(target_os = "macos") { "Restoring" } else { "Applying" });
             s.status_ok = true;
             std::thread::spawn(move || {
                 let line = format!("restore-setup {name}");
@@ -254,11 +255,11 @@ pub(crate) fn poll(s: &mut S) -> bool {
         changed = true;
         match r {
             Ok(name) => {
-                s.status = format!("Applied \u{201c}{name}\u{201d}.");
+                s.status = format!("{} \u{201c}{name}\u{201d}.", if cfg!(target_os = "macos") { "Restored" } else { "Applied" });
                 s.status_ok = true;
             }
             Err(e) => {
-                s.status = format!("Couldn't apply it: {e}");
+                s.status = format!("Couldn't {} it: {e}", if cfg!(target_os = "macos") { "restore" } else { "apply" });
                 s.status_ok = false;
             }
         }

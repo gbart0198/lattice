@@ -156,7 +156,9 @@ pub fn restore_hidden() {
     }
     drop(g);
     let _ = std::fs::remove_file(faded_path());
-    if HANDING_OVER.load(Ordering::SeqCst) {
+    // Left to the next lattice; or never this one's to touch (macOS, Accessibility off): the
+    // record of what an earlier one hid is still needed.
+    if HANDING_OVER.load(Ordering::SeqCst) || !crate::platform::process::may_control_windows() {
         return;
     }
     let mut g = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,7 +169,12 @@ pub fn restore_hidden() {
             }
         }
     }
+    // Parked by the last lattice and not back on a workspace yet (a crash while starting).
+    for h in win::unclaimed() {
+        win::show(h);
+    }
     let _ = std::fs::remove_file(hidden_path());
+    let _ = std::fs::remove_file(handover_path());
 }
 
 // The hidden set is also kept on disk, so windows come back even if lattice is killed
@@ -259,8 +266,10 @@ pub fn resume() -> bool {
     let path = handover_path();
     let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < HANDOVER_FRESH));
     let text = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
-    let Some(text) = text.ok().filter(|_| fresh) else { return false };
+    let Some(text) = text.ok().filter(|_| fresh) else {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    };
     let windows: Vec<_> = text.lines().filter_map(parse_handover).filter(|(h, pid, _)| win::is_window(*h) && win::pid(*h) == *pid).collect();
     let taken = windows.iter().all(|(h, _, home)| win::take_over(*h, *home));
     if taken {
@@ -276,6 +285,8 @@ pub fn finish_resume() {
         log::info!("{h:#x} was handed over but has no workspace; showing it");
         win::show(h);
     }
+    // Not before: until now a crash would have needed it.
+    let _ = std::fs::remove_file(handover_path());
 }
 
 /// Called at startup: shows windows a previous lattice hid and never got to restore.
@@ -439,6 +450,20 @@ pub fn tour_rect(anchor: usize) -> u64 {
 pub fn tour_active() -> bool {
     let seen = TOUR_SEEN.load(Ordering::Relaxed);
     seen != 0 && now_ms().saturating_sub(seen) < 1500
+}
+
+/// Until when keybinds pass keys on, while the settings window records a shortcut (`now_ms`).
+static KEYS_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// The settings window started recording a shortcut (or still is), or stopped.
+#[cfg_attr(windows, allow(dead_code))] // only macOS's settings window records shortcuts
+pub fn hold_keys(hold: bool) {
+    KEYS_HELD.store(if hold { now_ms() + 1500 } else { 0 }, Ordering::Relaxed);
+}
+
+/// Whether keybinds pass keys on. Lapses by itself when the settings window stops asking.
+pub fn keys_held() -> bool {
+    now_ms() < KEYS_HELD.load(Ordering::Relaxed)
 }
 
 /// The keyboard hook saw Escape while the tour ran.

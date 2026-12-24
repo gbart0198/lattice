@@ -136,8 +136,30 @@ pub struct Border {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Strip {
     None,
-    Pill { top: bool, align: f32 },
+    /// `align` from 0 (left) to 1.
+    Pill { top: bool, align: f32, look: Pill },
     Bar { top: bool },
+}
+
+/// How the pill is set, in the stage's points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pill {
+    /// A workspace's height, and the size of its number.
+    pub h: f32,
+    pub font: f32,
+    /// Between workspaces, and from the pill to its edge of the screen.
+    pub gap: f32,
+    pub margin: f32,
+    pub icons: bool,
+    pub names: bool,
+}
+
+impl Pill {
+    /// As lattice ships it, on a stage `w` wide.
+    pub fn standard(w: f32) -> Pill {
+        let u = w / 640.0;
+        Pill { h: 17.0 * u, font: 9.2 * u, gap: 2.0 * u, margin: 8.0 * u, icons: true, names: false }
+    }
 }
 
 /// The launcher as it's typed into.
@@ -189,7 +211,7 @@ pub fn view(l: &Look, s: &Scene) -> El {
     desk = desk.child(menu_bar(l, s, u));
     match s.strip {
         Strip::None => {}
-        Strip::Pill { top, align } => desk = desk.child(pill(l, s, top, align, u)),
+        Strip::Pill { top, align, look } => desk = desk.child(pill(l, s, top, align, look, u)),
         Strip::Bar { top } => desk = desk.child(bar(l, s, top, u)),
     }
     if let Some(launch) = &s.launcher {
@@ -198,14 +220,16 @@ pub fn view(l: &Look, s: &Scene) -> El {
     desk
 }
 
-/// The stage as a display: rounded, with a thin bezel and a soft shadow under it.
-pub fn display(l: &Look, s: &Scene, radius: f32) -> El {
-    el().key("display")
-        .size(s.w, s.h)
-        .radius(radius)
-        .continuous_corners()
-        .box_shadow(Shadow { y: 22.0, blur: 60.0, color: Color::BLACK.alpha(if l.dark { 0.50 } else { 0.24 }), ..Shadow::default() })
-        .box_shadow(Shadow { y: 3.0, blur: 10.0, color: Color::BLACK.alpha(if l.dark { 0.35 } else { 0.12 }), ..Shadow::default() })
+/// The stage as a display: rounded, with a thin bezel, and `lifted` off the page by a soft
+/// shadow or lying flat on it.
+pub fn display(l: &Look, s: &Scene, radius: f32, lifted: bool) -> El {
+    let mut base = el().key("display").size(s.w, s.h).radius(radius).continuous_corners();
+    if lifted {
+        base = base
+            .box_shadow(Shadow { y: 22.0, blur: 60.0, color: Color::BLACK.alpha(if l.dark { 0.50 } else { 0.24 }), ..Shadow::default() })
+            .box_shadow(Shadow { y: 3.0, blur: 10.0, color: Color::BLACK.alpha(if l.dark { 0.35 } else { 0.12 }), ..Shadow::default() });
+    }
+    base
         .child(el().absolute(0.0, 0.0).size(s.w, s.h).radius(radius).continuous_corners().clip_rounded(radius).child(view(l, s)))
         .child(el().absolute(0.0, 0.0).size(s.w, s.h).radius(radius).continuous_corners().border(1.0, if l.dark { Color::WHITE.alpha(0.16) } else { Color::BLACK.alpha(0.12) }))
 }
@@ -464,7 +488,8 @@ fn glass(l: &Look, e: El, r: f32) -> El {
         .box_shadow(Shadow { y: 5.0, blur: 16.0, color: Color::BLACK.alpha(if l.dark { 0.38 } else { 0.18 }), ..Shadow::default() })
 }
 
-fn space(l: &Look, s: &Scene, n: usize, apps: &[App], h: f32) -> El {
+fn space(l: &Look, s: &Scene, n: usize, apps: &[App], p: Pill) -> El {
+    let h = p.h;
     let on = n == s.active;
     let ink = if l.dark { Color::WHITE } else { Color::BLACK };
     let mut r = row()
@@ -475,21 +500,27 @@ fn space(l: &Look, s: &Scene, n: usize, apps: &[App], h: f32) -> El {
         .center_y()
         .radius(h / 2.0)
         .fill(ink.alpha(if on { if l.dark { 0.20 } else { 0.12 } } else { 0.0 }))
-        .child(text(n.to_string()).font(TextStyle::new(h * 0.54, if on { 700.0 } else { 550.0 })).color(ink.alpha(if on { 0.95 } else { 0.55 })));
+        .child(text(n.to_string()).font(TextStyle::new(p.font, if on { 650.0 } else { 550.0 })).color(ink.alpha(if on { 0.95 } else { 0.60 })));
     for (i, a) in apps.iter().enumerate() {
-        r = r.child(s.icons.icon(*a, h * 0.80).key(format!("i-{i}")).opacity(if on { 1.0 } else { 0.72 }));
+        if p.icons {
+            r = r.child(s.icons.icon(*a, (p.font * 1.45).min(h * 0.86)).key(format!("i-{i}")).opacity(if on { 1.0 } else { 0.8 }));
+        }
+        if p.names {
+            r = r.child(text(a.name()).key(format!("n-{i}")).font(TextStyle::new(p.font * 0.92, 500.0)).color(ink.alpha(if on { 0.9 } else { 0.60 })));
+        }
     }
     r
 }
 
-fn pill(l: &Look, s: &Scene, top: bool, align: f32, u: f32) -> El {
-    let h = 17.0 * u;
+fn pill(l: &Look, s: &Scene, top: bool, align: f32, look: Pill, u: f32) -> El {
+    let h = look.h;
     let pad = 3.0 * u;
-    let mut p = glass(l, row().key("pill").px(pad).py(pad).gap(2.0 * u).center_y(), h / 2.0 + pad);
+    let mut p = glass(l, row().key("pill").px(pad).py(pad).gap(look.gap).center_y(), h / 2.0 + pad);
     for (n, apps) in &s.spaces {
-        p = p.child(space(l, s, *n, apps, h));
+        p = p.child(space(l, s, *n, apps, look));
     }
-    let y = if top { menu_h(s.w) + 7.0 * u } else { s.h - h - 2.0 * pad - 8.0 * u };
+    let tall = h + 2.0 * pad;
+    let y = if top { (menu_h(s.w) + look.margin).min(s.h - tall) } else { (s.h - tall - look.margin).max(menu_h(s.w)) };
     let holder = row().key("pill-row").absolute(0.0, y).w(s.w).px(9.0 * u).motion(TRAVEL).opacity(if s.strip_shown { 1.0 } else { 0.0 });
     let holder = if align < 0.25 { holder.justify_start() } else if align > 0.75 { holder.justify_end() } else { holder.justify_center() };
     holder.child(p)
@@ -506,7 +537,7 @@ fn bar(l: &Look, s: &Scene, top: bool, u: f32) -> El {
     let f = |w: f32| TextStyle::new(7.6 * u, w);
     let mut left = row().gap(2.0 * u).center_y();
     for (n, apps) in &s.spaces {
-        left = left.child(space(l, s, *n, apps, h - 6.0 * u));
+        left = left.child(space(l, s, *n, apps, Pill { h: h - 6.0 * u, font: 7.6 * u, ..Pill::standard(s.w) }));
     }
     let front = s.windows.iter().find(|w| w.focused).map_or("", |w| w.app.name());
     let stat = |k: &str, v: &str| row().gap(3.0 * u).child(text(k.to_string()).font(f(450.0)).color(ink.alpha(0.5))).child(text(v.to_string()).font(f(600.0)).color(ink.alpha(0.9)));
@@ -550,7 +581,7 @@ fn launcher(l: &Look, s: &Scene, m: &Launcher, u: f32) -> El {
         .gap(8.0 * u)
         .center_y()
         .child(icon(&glyphs::SEARCH, 12.0 * u).color(ink.alpha(0.55)))
-        .child(text(if empty { "Search apps, files and windows".to_string() } else { m.query.clone() }).font(TextStyle::new(13.0 * u, 450.0)).color(ink.alpha(if empty { 0.40 } else { 0.92 })))
+        .child(text(if empty { "Search apps…".to_string() } else { m.query.clone() }).font(TextStyle::new(13.0 * u, 450.0)).color(ink.alpha(if empty { 0.40 } else { 0.92 })))
         .child(el().size(1.4 * u, 14.0 * u).ml(-7.0 * u).fill(if empty { Color::TRANSPARENT } else { l.accent }));
     glass(l, col(), 16.0 * u)
         .key("launcher")

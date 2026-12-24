@@ -91,23 +91,24 @@ pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
         let id = s.next_id;
         s.next_id += 1;
         s.apps.push(Assign { id, origin: None, program: TextEdit::new(program), title: TextEdit::new(""), ws: 1 });
-        s.mac.app_open = program.is_empty().then_some(id);
+        // Open, so it isn't saved (and its windows moved) before its workspace is picked.
+        s.mac.app_open = Some(id);
     }, overlays));
     let mut left: Vec<El> = s.ignores.iter().enumerate().map(|(i, g)| ignore_row(s, l, i, g)).collect();
-    left.push(add(l, "add-ignored", if left.is_empty() { "Choose an app lattice shouldn't arrange" } else { "Add an app" }, &s.mac.ignore_picker, |s| &mut s.mac.ignore_picker, |s, program| {
+    left.push(add(l, "add-ignored", if left.is_empty() { "Choose an app lattice shouldn\u{2019}t arrange" } else { "Add an app" }, &s.mac.ignore_picker, |s| &mut s.mac.ignore_picker, |s, program| {
         let id = s.next_id;
         s.next_id += 1;
         s.ignores.push(Ignore { id, origin: None, program: TextEdit::new(program), title: TextEdit::new("") });
         s.mac.app_open = program.is_empty().then_some(id);
     }, overlays));
     let mut out = vec![
-        form::section(l, "placed", "Open in a workspace", Some("These apps' windows go to their workspace as they open."), placed),
+        form::section(l, "placed", "Open in a workspace", Some("These apps\u{2019} windows go to their workspace as they open."), placed),
         form::section(l, "left", "Leave alone", Some("lattice never moves or hides these."), left),
     ];
     if s.other_rules > 0 {
         let n = s.other_rules;
         let more = if n == 1 { "1 more rule is".to_string() } else { format!("{n} more rules are") };
-        out.push(text(format!("{more} in the settings file.")).font(ty::CAPTION).color(l.tertiary).px(2.0));
+        out.push(text(format!("{more} in the settings file.")).font(ty::CAPTION).color(l.secondary));
     }
     out
 }
@@ -229,8 +230,8 @@ fn field(l: &Look, label: &str, input: El) -> El {
 
 /// What a rule matches, as text, and removing it.
 fn fields(l: &Look, program: &TextEdit, window: &TextEdit, remove: impl Fn(&mut S) + 'static, on_program: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static, on_window: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> El {
-    let program_field = TextInput::new(program).label("Program").placeholder("Safari, or a pattern like *Helper*").width(None).invalid(bad_exe(&program.text)).on_edit(on_program).build(&l.kit);
-    let window_field = TextInput::new(window).label("Window title").placeholder("Any window").width(None).on_edit(on_window).build(&l.kit);
+    let program_field = TextInput::new(program).label("Program").placeholder("Safari, or a pattern like *Helper*").width(None).invalid(bad_exe(&program.text)).on_edit(on_program).on_submit(|s: &mut S, _| s.mac.app_open = None).build(&l.kit);
+    let window_field = TextInput::new(window).label("Window title").placeholder("Any window").width(None).on_edit(on_window).on_submit(|s: &mut S, _| s.mac.app_open = None).build(&l.kit);
     col()
         .w_full()
         .gap(8.0)
@@ -242,8 +243,15 @@ fn fields(l: &Look, program: &TextEdit, window: &TextEdit, remove: impl Fn(&mut 
                 .pl(96.0)
                 .gap(12.0)
                 .center_y()
-                .child(text("* stands for anything. A program with a / is matched by its whole path.").font(ty::CAPTION).color(l.tertiary).grow(1.0).shrink().wrap())
-                .child(form::button(l, "remove", "Remove", form::Weight::Quiet, move |s: &mut S, _| remove(s))),
+                .child(text("* stands for anything. A program with a / is matched by its whole path.").font(ty::CAPTION).color(l.secondary).grow(1.0).shrink().wrap())
+                .child(form::button(l, "remove", "Remove", form::Weight::Quiet, move |s: &mut S, _| {
+                    remove(s);
+                    s.mac.app_open = None;
+                }))
+                .child(form::button(l, "done", "Done", form::Weight::Plain, |s: &mut S, tx| {
+                    s.mac.app_open = None;
+                    tx.animated();
+                })),
         )
 }
 

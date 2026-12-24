@@ -30,6 +30,7 @@ pub(super) const KIND_TOUR_RECT: usize = 0x4C54_5452; // "LTTR"
 pub(super) const KIND_RELOAD: usize = 0x4C54_524C; // "LTRL"
 pub(super) const KIND_QUIT: usize = 0x4C54_5154; // "LTQT"
 pub(super) const KIND_APPLY: usize = 0x4C54_4150; // "LTAP"
+pub(super) const KIND_HOLD_KEYS: usize = 0x4C54_484B; // "LTHK"
 pub(super) const KIND_HAND_OVER: usize = 0x4C54_484F; // "LTHO"
 
 /// Replies, events and answers bigger than this are refused as garbage.
@@ -108,6 +109,7 @@ fn serve_peer(id: Peer, mut reader: UnixStream) {
             // Atomics only: answered here, not on the WM thread.
             KIND_TOUR_STATUS => answer(id, crate::shared::tour_status(arg(&bytes) != 0)),
             KIND_TOUR_RECT => answer(id, crate::shared::tour_rect(arg(&bytes) as usize)),
+            KIND_HOLD_KEYS => crate::shared::hold_keys(arg(&bytes) != 0),
             KIND_RELOAD => crate::shared::send_command(crate::config::Command::Reload),
             // The clean way out, as closing the control window is on Windows.
             KIND_QUIT => crate::shared::send_command(crate::config::Command::Quit),

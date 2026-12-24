@@ -153,7 +153,7 @@ pub fn describe(command: &str) -> (Group, String) {
         "move-to-workspace" => (Group::Workspaces, format!("Move window to workspace {dir}")),
         "move-to-workspace-silent" => (Group::Workspaces, format!("Send window to workspace {dir} and stay")),
         "setup-picker" | "setups" | "workspace-picker" | "saved-workspaces" => (Group::Workspaces, s("Choose a setup")),
-        "restore-setup" | "setup" | "restore-workspace" => (Group::Workspaces, format!("Open setup \u{201c}{}\u{201d}", rest.trim_matches('"'))),
+        "restore-setup" | "setup" | "restore-workspace" => (Group::Workspaces, format!("Restore \u{201c}{}\u{201d}", rest.trim_matches('"'))),
         "layout" if rest.is_empty() || dir == "next" => (Group::Layout, s("Next layout")),
         "layout" => (Group::Layout, format!("Use the {dir} layout")),
         "resize" => (Group::Layout, format!("Grow window {dir}")),

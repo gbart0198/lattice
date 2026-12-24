@@ -13,13 +13,13 @@ mod shortcuts;
 
 pub(in crate::settings) use shortcuts::setup_key;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, Transition, Tx, col, el, icon, row, text};
 use rune_kit::{ComboboxState, ShortcutRecorderState};
 
-use super::{P, S, bar_fingerprint, document, setups};
+use super::{P, S, bar_fingerprint, bind_errors, document, setups};
 use crate::config;
 use crate::mac::{Look, QUICK, form, glyphs, stage, ty};
 use crate::update;
@@ -31,8 +31,8 @@ const SIDEBAR: f32 = 196.0;
 pub(super) const TITLEBAR: f32 = 50.0;
 /// The panel's distance from the window's edges.
 const INSET: f32 = 8.0;
-/// The widest a pane's rows get.
-const COLUMN: f32 = 600.0;
+/// The widest a pane's column gets, its margins included.
+const COLUMN: f32 = 616.0;
 /// How long after the last change it's saved.
 const SAVE_AFTER: f64 = 0.35;
 
@@ -73,13 +73,59 @@ pub(super) struct Extra {
 struct Auto {
     seen: u64,
     due: Option<f64>,
+    /// Something in the window isn't in the file yet.
+    unsaved: bool,
     /// Why the last change couldn't be saved yet.
     problem: Option<String>,
+    /// config.toml as last read or written here. A file that says something else was changed
+    /// outside, and is read again rather than written over (`reread`).
+    disk: String,
+    /// Each keybind as it was last saved, for one that can't be saved as it is.
+    binds: HashMap<u64, (String, String)>,
+    /// When lattice was last told to leave the keyboard alone (`hold_keys`).
+    keys_held: Option<f64>,
 }
 
-/// Takes what's in the window now as saved.
+/// Takes what's in the window now, just read from the file, as saved.
 pub(super) fn watch(s: &mut S) {
     s.mac.auto.seen = fingerprint(s);
+    s.mac.auto.disk = on_disk();
+    s.mac.auto.problem = broken(&s.mac.auto.disk);
+    keep_binds(s);
+}
+
+fn on_disk() -> String {
+    std::fs::read_to_string(config::config_path()).unwrap_or_default()
+}
+
+/// What's wrong with a file lattice can't read. The window then shows lattice's defaults, not
+/// what's in the file, so nothing is written until it's mended.
+fn broken(text: &str) -> Option<String> {
+    let e = toml::from_str::<config::Config>(text).err()?;
+    let line = e.span().map(|at| text[..at.start.min(text.len())].matches('\n').count() + 1);
+    let at = line.map_or(String::new(), |n| format!(" on line {n}"));
+    Some(format!("The settings file has a mistake{at}: {}", e.message().lines().next().unwrap_or_default()))
+}
+
+fn keep_binds(s: &mut S) {
+    s.mac.auto.binds = s.binds.iter().filter(|b| bind_errors(b).is_none()).map(|b| (b.id, (b.chord.text.clone(), b.command.text.clone()))).collect();
+}
+
+/// The file changed outside this window (an editor, the welcome window): shows what it says now.
+fn reread(s: &mut S) {
+    let mut fresh = super::init();
+    fresh.tab = s.tab;
+    let auto = std::mem::take(&mut fresh.mac.auto);
+    std::mem::swap(&mut fresh.mac, &mut s.mac);
+    fresh.mac.auto = auto;
+    fresh.mac.bind_open = None;
+    fresh.mac.app_open = None;
+    fresh.mac.setup_recorded = None;
+    fresh.update = std::mem::take(&mut s.update);
+    fresh.update_gen = s.update_gen;
+    fresh.restart_needed = s.restart_needed;
+    fresh.saved_ui = bar_fingerprint(&fresh);
+    *s = fresh;
 }
 
 /// For headless pictures: an app on a workspace, one left alone.
@@ -144,10 +190,18 @@ fn autosave(s: &mut S, t: f64, tx: &mut Tx) -> bool {
     let now = fingerprint(s);
     if now != s.mac.auto.seen {
         s.mac.auto.seen = now;
+        s.mac.auto.unsaved = true;
         s.mac.auto.due = Some(t + SAVE_AFTER);
         tx.wake_at(t + SAVE_AFTER);
     }
     if s.mac.auto.due.is_none_or(|due| t < due) {
+        return false;
+    }
+    // A rule or shortcut being typed is saved when it's done: lattice acts on what's written at
+    // once, and "*" on the way to "*Helper*" would let go of every window.
+    if s.mac.app_open.is_some() || s.mac.bind_open.is_some() {
+        s.mac.auto.due = Some(t + SAVE_AFTER);
+        tx.wake_at(t + SAVE_AFTER);
         return false;
     }
     write(s);
@@ -155,20 +209,56 @@ fn autosave(s: &mut S, t: f64, tx: &mut Tx) -> bool {
 }
 
 /// Writes the window's values now, if they can be, and has lattice read them.
-fn write(s: &mut S) {
+pub(super) fn write(s: &mut S) {
     s.mac.auto.due = None;
-    let written = document(s).and_then(|out| {
-        let path = config::config_path();
-        if std::fs::read_to_string(&path).is_ok_and(|old| old == out) {
+    let disk = on_disk();
+    if disk != s.mac.auto.disk {
+        log::info!("config.toml changed outside the settings window; reading it again");
+        reread(s);
+        return;
+    }
+    if let Some(why) = broken(&disk) {
+        s.mac.auto.problem = Some(why);
+        return;
+    }
+    // A shortcut that can't be saved as it is keeps its saved form, and doesn't hold up the rest.
+    let mut problem = None;
+    let mut held = Vec::new();
+    for (i, b) in s.binds.iter_mut().enumerate() {
+        // Its keys were cleared: it goes, as far as the file is concerned.
+        let cleared = b.chord.text.trim().is_empty();
+        let error = if cleared { None } else { bind_errors(b) };
+        if !cleared && error.is_none() {
+            continue;
+        }
+        if let Some(e) = error {
+            problem = Some(format!("\u{201c}{}\u{201d}: {e}", b.command.text.trim()));
+        }
+        let (chord, command) = if cleared { Default::default() } else { s.mac.auto.binds.get(&b.id).cloned().unwrap_or_default() };
+        let was = (std::mem::replace(&mut b.chord, rune::TextEdit::new(chord)), std::mem::replace(&mut b.command, rune::TextEdit::new(command)));
+        held.push((i, was));
+    }
+    let out = document(s);
+    if out.is_ok() {
+        keep_binds(s);
+    }
+    for (i, (chord, command)) in held {
+        s.binds[i].chord = chord;
+        s.binds[i].command = command;
+    }
+    let written = out.and_then(|out| {
+        if out == disk {
             return Ok(false);
         }
-        std::fs::write(&path, out).map(|_| true).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
+        let path = config::config_path();
+        std::fs::write(&path, &out).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        s.mac.auto.disk = out;
+        Ok(true)
     });
-    s.mac.auto.problem = match written {
+    match written {
         Ok(changed) => {
+            s.mac.auto.unsaved = problem.is_some();
             if changed {
-                // Rules loaded from the file and rows added here are numbered by their place in
-                // it, which a save just changed.
                 renumber(s);
                 super::notify_reload();
             }
@@ -178,28 +268,87 @@ fn write(s: &mut S) {
                 s.saved_ui = bar;
                 s.restart_needed = crate::platform::control::find().is_some();
             }
-            None
         }
-        Err(e) => Some(e),
-    };
+        Err(e) => problem = Some(e),
+    }
+    s.mac.auto.problem = problem;
 }
 
-/// After a save, every rule row that was written came from the file, in order.
+/// Saves without waiting, for something that needs the file as the window has it.
+pub(super) fn save_now(s: &mut S) -> Result<(), String> {
+    s.mac.app_open = None;
+    s.mac.bind_open = None;
+    write(s);
+    s.mac.auto.problem.clone().map_or(Ok(()), Err)
+}
+
+/// After a save, numbers the rules by where `write_owned` left them in the file: the ones that
+/// came from it in their old order, then the new ones.
 fn renumber(s: &mut S) {
-    let mut k = 0;
-    for a in s.apps.iter_mut() {
-        a.origin = (!a.blank()).then(|| {
-            k += 1;
-            k - 1
-        });
+    fn number<T>(rows: &mut [T], blank: impl Fn(&T) -> bool, origin: impl Fn(&mut T) -> &mut Option<usize>) {
+        let mut order: Vec<usize> = (0..rows.len()).filter(|i| !blank(&rows[*i])).collect();
+        order.sort_by_key(|i| origin(&mut rows[*i]).unwrap_or(usize::MAX));
+        for r in rows.iter_mut() {
+            *origin(r) = None;
+        }
+        for (k, i) in order.into_iter().enumerate() {
+            *origin(&mut rows[i]) = Some(k);
+        }
     }
-    let mut k = 0;
-    for i in s.ignores.iter_mut() {
-        i.origin = (!i.blank()).then(|| {
-            k += 1;
-            k - 1
-        });
+    number(&mut s.apps, super::Assign::blank, |a| &mut a.origin);
+    number(&mut s.ignores, super::Ignore::blank, |i| &mut i.origin);
+}
+
+/// While a shortcut is recorded lattice leaves the keyboard alone: its own keys would run what
+/// they're bound to instead of reaching the recorder. Said again every so often, so a settings
+/// window that dies doesn't keep the keyboard.
+fn hold_keys(s: &mut S, t: f64, tx: &mut Tx) {
+    const AGAIN: f64 = 0.5;
+    let recording = s.mac.recorder.is_recording() || s.mac.setup_recorder.is_recording();
+    if recording && s.mac.auto.keys_held.is_none_or(|at| t - at >= AGAIN) {
+        if let Some(l) = crate::platform::control::find() {
+            l.hold_keys(true);
+        }
+        s.mac.auto.keys_held = Some(t);
+    } else if !recording && s.mac.auto.keys_held.take().is_some()
+        && let Some(l) = crate::platform::control::find()
+    {
+        l.hold_keys(false);
     }
+    if recording {
+        tx.wake_after(std::time::Duration::from_secs_f64(AGAIN));
+    }
+}
+
+/// Restarts lattice without its parked windows coming back on screen in between: the one quitting
+/// leaves them for the next, which is only started once the first has let go of its lock. If the
+/// next never answers, the windows are brought back from here. Blocks; not on the window's thread.
+pub(super) fn restart_lattice() -> Result<(), String> {
+    use crate::platform::{control, process};
+    use std::time::{Duration, Instant};
+    let wait = |what: &dyn Fn() -> bool, secs: u64| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+    if let Some(lattice) = control::find() {
+        lattice.hand_over();
+    }
+    if !wait(&|| process::single_instance(crate::WM_INSTANCE).is_some(), 15) {
+        // Still running, and still looking after its windows.
+        return Err("lattice didn't quit".into());
+    }
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    if started.is_ok() && wait(&|| control::find().is_some(), 15) {
+        return Ok(());
+    }
+    crate::shared::recover_hidden_from_last_run();
+    Err(started.err().map_or("lattice didn't start".into(), |e| e.to_string()))
 }
 
 pub(super) fn setup(s: &mut S, wake: rune::Waker) {
@@ -215,14 +364,26 @@ pub(super) fn poll(s: &mut S, t: f64, tx: &mut Tx) -> bool {
     shortcuts::follow_setup(s);
     let icons = s.mac.icons.arrived() | s.mac.app_icons.arrived();
     // A headless run is a picture: it never touches the file or the running lattice.
-    let saved = !rune::is_headless() && autosave(s, t, tx);
+    if rune::is_headless() {
+        return shared | icons;
+    }
+    hold_keys(s, t, tx);
+    let saved = autosave(s, t, tx);
     shared | icons | saved
 }
 
 /// The window is closing: what's still waiting is saved now.
 pub(super) fn on_close(s: &mut S, _tx: &mut Tx) {
-    if s.mac.auto.due.is_some() || fingerprint(s) != s.mac.auto.seen {
+    if !rune::is_headless() && (s.mac.auto.unsaved || fingerprint(s) != s.mac.auto.seen) {
         write(s);
+    }
+}
+
+/// Coming back to the window: the file may have been edited meanwhile.
+pub(super) fn on_focus(s: &mut S, focused: bool, tx: &mut Tx) {
+    if focused && !rune::is_headless() && !s.mac.auto.unsaved && on_disk() != s.mac.auto.disk {
+        reread(s);
+        tx.instant();
     }
 }
 
@@ -273,7 +434,7 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .scroll_edge_fade(14.0)
         .items_center()
         .transition(Transition::asymmetric(Transition::opacity().combined(Transition::offset(0.0, 4.0)), Transition::none()))
-        .child(col().w_full().max_w(COLUMN + 56.0).px(28.0).pt(4.0).pb(28.0).gap(22.0).children(body));
+        .child(col().w_full().max_w(COLUMN).px(28.0).pt(4.0).pb(28.0).gap(22.0).children(body));
     let mut panel = col()
         .key("panel")
         .grow(1.0)
@@ -284,8 +445,12 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .fill(l.bg)
         .border(l.hair, l.separator)
         .box_shadow(Shadow { y: 1.0, blur: 4.0, color: Color::BLACK.alpha(if l.dark { 0.30 } else { 0.07 }), ..Shadow::default() })
-        .child(head)
-        .child(page);
+        .child(head);
+    if tab == 3 {
+        // Over the rows, not among them: it shows what they do however far they've scrolled.
+        panel = panel.child(appearance::preview(s, &l));
+    }
+    panel = panel.child(page);
     if let Some(note) = note(s, &l) {
         panel = panel.child(note);
     }
@@ -356,7 +521,7 @@ fn about(s: &S, l: &Look) -> El {
             row().key("update-act").role("button").label(label).hit().hover_group().on_press_tx(act).child(text(label).font(ty::CAPTION).color(l.secondary).group_color(l.text)),
         );
     }
-    col().key("about").px(19.0).pb(18.0).gap(2.0).child(text(concat!("lattice ", env!("CARGO_PKG_VERSION"))).font(ty::CAPTION).color(l.tertiary)).child(second)
+    col().key("about").px(19.0).pb(18.0).gap(2.0).child(text(concat!("lattice ", env!("CARGO_PKG_VERSION"))).font(ty::CAPTION).color(l.secondary)).child(second)
 }
 
 /// The line at the foot of the panel: a change that can't be saved yet, or one that needs
@@ -377,7 +542,7 @@ fn note(s: &S, l: &Look) -> Option<El> {
     };
     let ruled = |e: El| col().key("note-wrap").w_full().motion(QUICK).child(el().w_full().h(l.hair).fill(l.separator)).child(e);
     if let Some(why) = &s.mac.auto.problem {
-        return Some(ruled(base(l.orange, format!("Not saved yet. {why}."))));
+        return Some(ruled(base(l.orange, format!("Not saved yet. {}", if why.ends_with('.') { why.clone() } else { format!("{why}.") }))));
     }
     if s.restart_needed {
         return Some(ruled(base(l.accent, "Restart lattice to use the new indicator. Your windows stay where they are.".into()).child(form::button(
@@ -401,6 +566,12 @@ fn note(s: &S, l: &Look) -> Option<El> {
         return Some(ruled(base(if s.status_ok { l.green } else { l.red }, s.status.clone())));
     }
     None
+}
+
+/// For the test that has a config file to write (`settings::tests`).
+#[cfg(test)]
+pub(super) fn problem(s: &S) -> Option<&str> {
+    s.mac.auto.problem.as_deref()
 }
 
 #[cfg(test)]
@@ -437,8 +608,24 @@ mod tests {
     fn rows_are_numbered_as_the_file_now_has_them() {
         let mut s = init();
         let row = |program: &str, origin| Assign { id: 0, origin, program: TextEdit::new(program), title: TextEdit::new(""), ws: 1 };
-        s.apps = vec![row("A", Some(3)), row("", None), row("B", None)];
+        let mut doc: DocumentMut = "[[rules]]\nexe = \"A\"\nworkspace = 1\n\n[[rules]]\nexe = \"B\"\nworkspace = 1\n".parse().unwrap();
+        // C is new but listed first, A was removed, B stays: the file has B, then C.
+        s.apps = vec![row("C", None), row("", None), row("B", Some(1))];
+        write_assignments(&mut doc, &s.apps).unwrap();
         renumber(&mut s);
-        assert_eq!(s.apps.iter().map(|a| a.origin).collect::<Vec<_>>(), [Some(0), None, Some(1)]);
+        let file: Vec<String> = doc["rules"].as_array_of_tables().unwrap().iter().filter_map(assignment).map(|a| a.0).collect();
+        assert_eq!(file, ["B", "C"]);
+        for a in s.apps.iter().filter(|a| !a.blank()) {
+            assert_eq!(file[a.origin.unwrap()], a.program.text, "each row points at its own rule");
+        }
+        assert_eq!(s.apps[1].origin, None);
+    }
+
+    #[test]
+    fn a_file_lattice_cant_read_is_said_to_be_broken() {
+        assert_eq!(broken(config::default_config()), None);
+        let why = broken("[general]\nlayout = \"dwindle\"\ngaps_inner = \"8\"\n").expect("a string isn't a gap");
+        assert!(why.contains("line 3"), "{why}");
+        assert!(broken("[general\n").is_some());
     }
 }

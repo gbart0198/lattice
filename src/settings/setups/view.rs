@@ -47,6 +47,9 @@ pub(crate) static INFO: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 7.2V11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="5" r="0.8" fill="currentColor"/>"#,
 };
 
+/// What bringing a setup back is called: the launcher's word for it on macOS.
+const APPLY: &str = if cfg!(target_os = "macos") { "Restore" } else { "Apply" };
+
 /// The tiling dropdown's names for `LAYOUTS`.
 const LAYOUT_NAMES: [&str; 3] = ["Dwindle", "Master", "Monocle"];
 
@@ -87,7 +90,7 @@ fn list_section(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
         let restore_name = name.to_string();
         right = right
             .child(
-                Button::new("Apply")
+                Button::new(APPLY)
                     .variant(ButtonVariant::Outline)
                     .disabled(name.is_empty())
                     .on_press(move |s: &mut S| restore(s, restore_name.clone()))
@@ -233,13 +236,13 @@ fn header(s: &S, p: &P, i: usize) -> El {
         .build(&k)
     };
     let apply_name = name_text.clone();
-    let apply = Button::new("Apply")
+    let apply = Button::new(APPLY)
         .variant(ButtonVariant::Outline)
         .disabled(name_text.is_empty())
         .on_press(move |s: &mut S| restore(s, apply_name.clone()))
         .build(&k);
     let delete = Button::new("Delete")
-        .variant(ButtonVariant::Danger)
+        .variant(if p.mac.is_some() { ButtonVariant::GhostMuted } else { ButtonVariant::Danger })
         .on_press(move |s: &mut S| {
             if i < s.ed.list.len() {
                 let gone = s.ed.list.remove(i);
@@ -256,9 +259,9 @@ fn header(s: &S, p: &P, i: usize) -> El {
         .center_y()
         .child(back)
         .child(name.grow(1.0).shrink())
-        .child(key)
-        .child(apply)
-        .child(delete);
+        .child(key);
+    // The quiet one first on macOS, so the row ends on what you came to do.
+    let bar = if p.mac.is_some() { bar.child(delete).child(apply) } else { bar.child(apply).child(delete) };
     let mut card = col()
         .key("setup-header")
         .gap(4.0)
@@ -303,6 +306,21 @@ fn layout_section(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
             s.ed.sync_siblings();
         })
         .build(&k, overlays);
+    let canvas = row()
+        .key("canvas-wrap")
+        .px(space::S2)
+        .py(space::S2)
+        .gap(space::S1)
+        .center_y()
+        .child(side_arrow(s, p, false))
+        .child(carousel(s, p, &d, shown.layout).grow(1.0).shrink())
+        .child(side_arrow(s, p, true));
+    if p.mac.is_some() {
+        // One row over the canvas: which monitor, how it tiles, and adding to it.
+        let info = info(s, p, &d, kind, overlays);
+        let tools = row().key("setup-tools").h(48.0).pr(space::S2).gap(space::S2).center_y().child(monitor_bar(s, p)).child(info).child(el().grow(1.0)).child(layout_pick).child(add_picker(s, p, overlays));
+        return section(p, "setup-layout", "", vec![ws_cards(s, p, overlays).pb(space::S3), tools, canvas, inspector(s, p)]);
+    }
     let toolbar = row()
         .key("setup-toolbar")
         .px(space::S3)
@@ -314,15 +332,6 @@ fn layout_section(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
         .child(info(s, p, &d, kind, overlays))
         .child(el().grow(1.0))
         .child(add_picker(s, p, overlays));
-    let canvas = row()
-        .key("canvas-wrap")
-        .px(space::S2)
-        .py(space::S2)
-        .gap(space::S1)
-        .center_y()
-        .child(side_arrow(s, p, false))
-        .child(carousel(s, p, &d, shown.layout).grow(1.0).shrink())
-        .child(side_arrow(s, p, true));
     section(p, "setup-layout", "", vec![ws_cards(s, p, overlays), toolbar, monitor_bar(s, p), canvas, inspector(s, p)])
 }
 
@@ -405,6 +414,10 @@ fn monitor_bar(s: &S, p: &P) -> El {
     bar = bar.child(text(ed.monitor_name(m)).font(TextStyle::new(13.0, 600.0)).color(p.t.text));
     if n > 1 {
         bar = bar.child(text(format!("{} of {n}", m + 1)).font(type_::BODY).color(p.t.text_secondary));
+        if p.mac.is_some() {
+            let what = format!("Remove monitor {} and its apps", m + 1);
+            bar = bar.child(IconButton::new(&TRASH).variant(IconButtonVariant::GhostMuted).label(what.clone()).help(what).on_press(remove_monitor).build(&kit(p)));
+        }
     }
     bar
 }
@@ -624,13 +637,11 @@ fn inspector(s: &S, p: &P) -> El {
     let strip = row()
         .key("inspector")
         .h(66.0)
-        .mx(space::S1)
-        .mb(space::S1)
         .px(space::S3)
         .gap(space::S3)
-        .center_y()
-        .radius(8.0)
-        .fill(p.t.bg);
+        .center_y();
+    // An ordinary row of the sheet on macOS; a darker strip on it otherwise.
+    let strip = if p.mac.is_some() { strip } else { strip.mx(space::S1).mb(space::S1).radius(8.0).fill(p.t.bg) };
     let selected = s.ed.tile.filter(|t| s.ed.shown().is_some_and(|w| *t < w.apps.len()));
     let Some(t) = selected else {
         let msg = if s.ed.shown().is_some_and(|w| !w.apps.is_empty()) { "No window selected." } else { "Nothing here yet." };
@@ -668,6 +679,10 @@ fn inspector(s: &S, p: &P) -> El {
         .child(step("\u{2039}", ws.saturating_sub(1).max(1), ws <= 1))
         .child(text(ws.to_string()).w(18.0).align(rune::Align::Center).font(type_::BODY).color(p.t.text))
         .child(step("\u{203a}", (ws + 1).min(workspaces), ws >= workspaces));
+    let mover = match &p.mac {
+        Some(l) => crate::mac::form::stepper(l, "workspace", ws, (1, workspaces), move |s: &mut S, n| s.ed.move_to(t, n)),
+        None => mover,
+    };
     let remove = Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut S| s.ed.remove(t)).build(&k);
     let mut strip = strip
         .child(badge)
@@ -684,6 +699,10 @@ fn inspector(s: &S, p: &P) -> El {
             .child(mstep("\u{2039}", mon.saturating_sub(1), mon == 0))
             .child(text((mon + 1).to_string()).w(18.0).align(rune::Align::Center).font(type_::BODY).color(p.t.text))
             .child(mstep("\u{203a}", (mon + 1).min(count - 1), mon + 1 >= count));
+        let mon_mover = match &p.mac {
+            Some(l) => crate::mac::form::stepper(l, "monitor", mon + 1, (1, count), move |s: &mut S, n| s.ed.move_to_monitor(t, n - 1)),
+            None => mon_mover,
+        };
         strip = strip.child(field("Monitor", mon_mover, p));
     }
     strip.child(remove)
@@ -708,7 +727,7 @@ fn add_picker(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
         .label("Add an app")
         .placeholder("+ Add app")
         .search_placeholder("Search programs\u{2026}")
-        .width(240.0)
+        .width(if p.mac.is_some() { 170.0 } else { 240.0 })
         .max_height(320.0)
         .on_choose(|s: &mut S, chosen: &str, _tx: &mut Tx| {
             s.ed.picker.close();

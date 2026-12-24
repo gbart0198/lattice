@@ -24,7 +24,7 @@ pub fn group(l: &Look, key: &str, rows: Vec<El>) -> El {
 
 /// A group with a heading over it, and a line of explanation when one helps.
 pub fn section(l: &Look, key: &str, title: &str, hint: Option<&str>, rows: Vec<El>) -> El {
-    let mut head = col().px(2.0).gap(2.0).child(text(title.to_string()).font(ty::HEADLINE).color(l.text));
+    let mut head = col().gap(2.0).child(text(title.to_string()).font(ty::HEADLINE).color(l.text));
     if let Some(h) = hint {
         head = head.child(text(h.to_string()).font(ty::CAPTION).color(l.secondary).wrap());
     }
@@ -50,7 +50,13 @@ pub fn choice<S: 'static>(l: &Look, key: &str, label: &str, hint: Option<&str>, 
 }
 
 pub fn segments<S: 'static>(l: &Look, label: &str, options: &[&str], current: usize, pick: impl Fn(&mut S, usize) + Clone + 'static) -> El {
-    SegmentedControl::new(options, Some(current)).label(label.to_string()).fit().on_pick(move |s: &mut S, i, _| pick(s, i)).build(&l.kit)
+    // The one that's on is a lighter key on a recessed track, plain to see in either appearance.
+    let mut k = l.kit.clone();
+    k.c.layer_01 = l.control;
+    k.c.bg_base = if l.dark { super::hex("#4a4a4f") } else { Color::WHITE };
+    k.c.border_base = Color::TRANSPARENT;
+    k.c.border_strong = if l.dark { Color::WHITE.alpha(0.06) } else { Color::BLACK.alpha(0.14) };
+    SegmentedControl::new(options, Some(current)).label(label.to_string()).fit().on_pick(move |s: &mut S, i, _| pick(s, i)).build(&k)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -85,7 +91,7 @@ pub fn stepper<S: 'static>(l: &Look, label: &str, v: usize, range: (usize, usize
     };
     row()
         .center_y()
-        .h(26.0)
+        .h(28.0)
         .px(1.0)
         .radius(7.0)
         .fill(l.control)
@@ -114,10 +120,10 @@ pub fn more<S: 'static>(l: &Look, key: &str, title: &str, summary: &str, open: b
         .on_press(flip)
         .child(icon(&glyphs::CHEVRON_RIGHT, 11.0).color(l.secondary).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(QUICK))
         .child(text(title.to_string()).font(ty::BODY_MEDIUM).color(l.text))
-        .child(text(if open { String::new() } else { summary.to_string() }).font(ty::CAPTION).color(l.tertiary).grow(1.0).shrink().truncate());
+        .child(text(if open { String::new() } else { summary.to_string() }).font(ty::CAPTION).color(l.secondary).grow(1.0).shrink().truncate());
     let mut out = col().key(format!("{key}-more")).w_full().gap(6.0).child(head);
     if open {
-        out = out.child(col().key("more-body").w_full().gap(20.0).transition(Transition::opacity().combined(Transition::offset(0.0, -4.0))).children(body()));
+        out = out.child(col().key("more-body").w_full().pb(16.0).gap(20.0).transition(Transition::opacity().combined(Transition::offset(0.0, -4.0))).children(body()));
     }
     out
 }
@@ -236,7 +242,7 @@ pub fn card<S: 'static>(l: &Look, key: &str, name: &str, hint: &str, on: bool, p
                 .px(2.0)
                 .gap(1.0)
                 .child(text(name.to_string()).font(ty::BODY_MEDIUM).color(l.text))
-                .child(text(hint.to_string()).font(ty::CAPTION).color(l.secondary).wrap()),
+                .child(text(hint.to_string()).font(ty::CAPTION).color(l.secondary).truncate()),
         )
 }
 

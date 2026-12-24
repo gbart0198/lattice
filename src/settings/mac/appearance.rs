@@ -4,20 +4,22 @@
 use rune::{Color, El, col, el, row};
 use rune_kit::{Checkbox, TextInput};
 
-use super::super::{ALIGNS, APP_DISPLAY, S, count, font_row, percent, pct, px, valid_hex};
+use super::super::{ALIGNS, APP_DISPLAY, S, count, font_picker, percent, pct, px, valid_hex};
 use super::super::P;
 use crate::config;
 use crate::layout::LayoutKind;
 use crate::mac::stage::{self, App, Border, Scene, Strip, Win};
 use crate::mac::{self, Look, form};
 
-const STAGE_W: f32 = 540.0;
-const STAGE_H: f32 = 216.0;
+/// As wide as the rows under it.
+const STAGE_W: f32 = 560.0;
+/// Lower while details are open, to leave them room: it stays above them as they scroll.
+const STAGE_H: (f32, f32) = (212.0, 164.0);
 
 pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
     let pill = s.bar_style == 1;
     let shown = if !s.bar_enabled { 2 } else { usize::from(!pill) };
-    let mut indicator = vec![form::choice(l, "indicator", "Workspaces", Some(match shown {
+    let mut indicator = vec![form::choice(l, "indicator", "Workspace indicator", Some(match shown {
         0 => "A pill that shows for a moment when you switch.",
         1 => "A bar along the screen's edge, always there.",
         _ => "Nothing on screen.",
@@ -37,8 +39,8 @@ pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
     }
     let glass = vec![form::toggle(l, "glass", "Liquid Glass", Some("See-through pill, bar and launcher."), s.glass, |s: &mut S| s.glass = !s.glass)];
 
-    let mut out = vec![preview(s, l), form::group(l, "indicator-group", indicator), form::group(l, "border-group", border), form::group(l, "glass-group", glass)];
-    let mut details = col().key("details").w_full().gap(4.0);
+    let mut out = vec![form::group(l, "indicator-group", indicator), form::group(l, "border-group", border), form::group(l, "glass-group", glass)];
+    let mut details = col().key("details").w_full().gap(6.0);
     if s.bar_enabled {
         let open = s.mac.open.contains("indicator");
         let (title, summary) = if pill { ("Pill details", "Size, font, app icons, spacing") } else { ("Bar details", "Size, font, readings, clock") };
@@ -58,7 +60,10 @@ pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
 // ---------------------------------------------------------------------------------------------
 // The preview
 
-fn preview(s: &S, l: &Look) -> El {
+/// The desktop as it's set, pinned over the pane's rows.
+pub(super) fn preview(s: &S, l: &Look) -> El {
+    let detailed = ["indicator", "border", "colours"].iter().any(|d| s.mac.open.contains(d));
+    let stage_h = if detailed { STAGE_H.1 } else { STAGE_H.0 };
     let k = STAGE_W / 1512.0; // against a 14-inch screen
     let kind = [LayoutKind::Dwindle, LayoutKind::Master, LayoutKind::Monocle][s.layout];
     let ratio = if kind == LayoutKind::Master { s.master_ratio } else { s.split_ratio };
@@ -67,7 +72,7 @@ fn preview(s: &S, l: &Look) -> El {
     let reserve = if s.bar_enabled && !pill { stage::bar_h(STAGE_W) } else { 0.0 };
     // Gaps a little larger than life, so a pixel or two can be told apart.
     let gaps = (s.gaps_inner * k * 1.6, s.gaps_outer * k * 1.6);
-    let rects = stage::tiles(kind, STAGE_W, STAGE_H, 3, gaps, ratio, if top { (reserve, 0.0) } else { (0.0, reserve) });
+    let rects = stage::tiles(kind, STAGE_W, stage_h, 3, gaps, ratio, if top { (reserve, 0.0) } else { (0.0, reserve) });
     let apps = [App::Safari, App::Notes, App::Terminal];
     // The focused one last, so its outline is over its neighbours.
     let windows = (0..3).rev().map(|i| Win { id: i as u32, app: apps[i], rect: rects[i], tilt: 0.0, focused: i == 0, shown: true }).collect();
@@ -75,13 +80,23 @@ fn preview(s: &S, l: &Look) -> El {
     let strip = if !s.bar_enabled {
         Strip::None
     } else if pill {
-        Strip::Pill { top, align: s.pill_align as f32 / 2.0 }
+        // Drawn half again as large as life, as the gaps are, and as far from its edge as it is.
+        let u = k * 1.6;
+        let look = stage::Pill {
+            h: (s.bar_height - 8.0).max(14.0) * u,
+            font: s.font_size * u,
+            gap: s.pill_gap * u,
+            margin: s.pill_margin * k,
+            icons: s.app_display != 1,
+            names: s.app_display != 0,
+        };
+        Strip::Pill { top, align: s.pill_align as f32 / 2.0, look }
     } else {
         Strip::Bar { top }
     };
     let scene = Scene {
         w: STAGE_W,
-        h: STAGE_H,
+        h: stage_h,
         windows,
         border,
         strip,
@@ -92,7 +107,7 @@ fn preview(s: &S, l: &Look) -> El {
         instant: false,
         icons: &s.mac.icons,
     };
-    row().key("preview").w_full().center().pt(2.0).pb(4.0).child(stage::display(l, &scene, 12.0))
+    row().key("preview").w_full().center().pb(18.0).child(stage::display(l, &scene, 12.0, false))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -131,7 +146,7 @@ fn indicator_details(s: &S, l: &Look, pill: bool, overlays: &mut Vec<El>) -> Vec
     let mut look = vec![
         form::slider(l, "bar-h", "Height", None, s.bar_height, (16.0, 60.0), 1.0, px(s.bar_height), |s: &mut S, v| s.bar_height = v),
         form::slider(l, "font", "Text size", None, s.font_size, (9.0, 20.0), 1.0, count(s.font_size), |s: &mut S, v| s.font_size = v),
-        font_row(s, &p, overlays),
+        form::item(l, "font-family", "Font", None, font_picker(s, &p, overlays)),
         form::choice(l, "app-display", "Apps shown as", None, &["Icons", "Names", "Both"], s.app_display, |s: &mut S, i| s.app_display = i.min(APP_DISPLAY.len() - 1)),
         form::toggle(l, "empty", "Show empty workspaces", None, s.show_empty, |s: &mut S| s.show_empty = !s.show_empty),
     ];

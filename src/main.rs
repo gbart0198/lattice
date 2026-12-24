@@ -400,8 +400,9 @@ fn main() {
     }));
 
     // Take the windows a lattice that restarted left for this one, or bring back anything a
-    // killed or crashed run left hidden.
-    if !shared::resume() {
+    // killed or crashed run left hidden. While macOS doesn't let lattice move windows neither can
+    // work, and what those files say is kept for the start that can.
+    if process::may_control_windows() && !shared::resume() {
         shared::recover_hidden_from_last_run();
     }
     let cfg = config::load();

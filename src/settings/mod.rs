@@ -552,6 +552,25 @@ fn round2(v: f32) -> f64 {
     ((v as f64) * 100.0).round() / 100.0
 }
 
+/// Writes the keybinds into `[keybinds]`: ones that are gone go, changed ones change in place and
+/// new ones are added at the end, so the comments among them stay.
+fn write_binds(doc: &mut DocumentMut, binds: &[Bind]) {
+    if doc.get("keybinds").and_then(|t| t.as_table()).is_none() {
+        doc["keybinds"] = toml_edit::table();
+    }
+    let table = doc["keybinds"].as_table_mut().expect("keybinds table");
+    let rows: Vec<(&str, &str)> = binds.iter().map(|b| (b.chord.text.trim(), b.command.text.trim())).filter(|(c, _)| !c.is_empty()).collect();
+    let gone: Vec<String> = table.iter().map(|(k, _)| k.to_string()).filter(|k| !rows.iter().any(|(c, _)| c == k)).collect();
+    for k in gone {
+        table.remove(&k);
+    }
+    for (chord, command) in rows {
+        if table.get(chord).and_then(|v| v.as_str()) != Some(command) {
+            put(table, chord, command);
+        }
+    }
+}
+
 /// config.toml with the window's values in it, or why they can't be saved.
 fn document(s: &S) -> Result<String, String> {
     for c in [&s.background, &s.foreground, &s.muted, &s.accent, &s.occupied, &s.border_color] {
@@ -560,6 +579,9 @@ fn document(s: &S) -> Result<String, String> {
         }
     }
     let mut chords = std::collections::HashSet::new();
+    let path = config::config_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::default_config().to_string());
+    let mut doc: DocumentMut = text.parse().map_err(|e| format!("config.toml doesn't parse: {e}"))?;
     for b in &s.binds {
         if let Some(e) = bind_errors(b) {
             return Err(format!("Keybind \"{}\": {e}", b.chord.text.trim()));
@@ -590,10 +612,6 @@ fn document(s: &S) -> Result<String, String> {
             return Err(format!("Ignored app \"{name}\" is listed twice"));
         }
     }
-    let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::default_config().to_string());
-    let mut doc: DocumentMut = text.parse().map_err(|e| format!("config.toml doesn't parse: {e}"))?;
-
     set(&mut doc, "general", "layout", LAYOUTS[s.layout]);
     set(&mut doc, "general", "workspaces", s.workspaces.round() as i64);
     set(&mut doc, "general", "gaps_inner", s.gaps_inner.round() as i64);
@@ -648,18 +666,7 @@ fn document(s: &S) -> Result<String, String> {
     set(&mut doc, "border", "glow", s.glow.round() as i64);
     set(&mut doc, "border", "glow_opacity", round2(s.glow_opacity));
 
-    // Keybinds: rewrite the table's entries (its header comments stay).
-    if doc.get("keybinds").and_then(|t| t.as_table()).is_none() {
-        doc["keybinds"] = toml_edit::table();
-    }
-    let table = doc["keybinds"].as_table_mut().expect("keybinds table");
-    table.clear();
-    for b in &s.binds {
-        let (c, m) = (b.chord.text.trim(), b.command.text.trim());
-        if !c.is_empty() {
-            table.insert(c, toml_edit::value(m));
-        }
-    }
+    write_binds(&mut doc, &s.binds);
 
     write_assignments(&mut doc, &s.apps)?;
     write_ignores(&mut doc, &s.ignores)?;
@@ -697,12 +704,15 @@ fn notify_reload() -> bool {
     crate::platform::control::find().is_some_and(|l| if cfg!(target_os = "macos") { l.apply() } else { l.reload() })
 }
 
-/// Restarts the running lattice. On macOS windows on hidden workspaces stay where they are for
-/// the new one to take over; on Windows they're shown and hidden again.
+/// Quits the running lattice the clean way (restores hidden windows) and starts it again. (On
+/// macOS they stay where they are for the new one: `mac::restart_lattice`.)
 fn restart_lattice() -> Result<(), String> {
     use crate::platform::control;
+    if cfg!(target_os = "macos") {
+        return mac::restart_lattice();
+    }
     if let Some(lattice) = control::find() {
-        lattice.hand_over();
+        lattice.quit();
         let start = std::time::Instant::now();
         while control::find().is_some() && start.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -710,12 +720,9 @@ fn restart_lattice() -> Result<(), String> {
         // The process lingers a moment after its window goes; let its single-instance lock go.
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
-    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
-    started.map(|_| ()).map_err(|e| {
-        // Nobody to take the parked windows over: bring them back.
-        crate::shared::recover_hidden_from_last_run();
-        e.to_string()
-    })
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).spawn().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1338,6 +1345,10 @@ const DEFAULT_FONT_ID: &str = "__default__";
 /// Font dropdown listing every installed family (searchable). Fonts are enumerated only
 /// while the dropdown is open, so opening the settings window stays fast.
 fn font_row(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
+    setting_row(p, "font-family", "Font", None, font_picker(s, p, overlays))
+}
+
+fn font_picker(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
     let k = kit(p);
     let current_id = if s.font.is_empty() { DEFAULT_FONT_ID } else { s.font.as_str() };
     let default_label = if cfg!(target_os = "macos") { "System" } else { "Default (Inter)" };
@@ -1354,7 +1365,7 @@ fn font_row(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
     } else {
         vec![rune_kit::ComboboxOption::new(current_id, if s.font.is_empty() { default_label } else { s.font.as_str() })]
     };
-    let picker = rune_kit::Combobox::new("font-picker", &s.font_picker, &options, |s: &mut S| &mut s.font_picker)
+    rune_kit::Combobox::new("font-picker", &s.font_picker, &options, |s: &mut S| &mut s.font_picker)
         .label("Font")
         .current(Some(current_id))
         .placeholder(default_label)
@@ -1365,8 +1376,7 @@ fn font_row(s: &S, p: &P, overlays: &mut Vec<El>) -> El {
             s.font = if chosen == DEFAULT_FONT_ID { String::new() } else { chosen.to_string() };
             s.font_picker.close();
         })
-        .build(&k, overlays);
-    setting_row(p, "font-family", "Font", None, picker)
+        .build(&k, overlays)
 }
 
 fn open_config_button(p: &P) -> El {
@@ -1627,6 +1637,7 @@ pub fn run() {
         app.window_options(WindowOptions { transparent: true, position, ..Default::default() })
             .titlebar(rune::Titlebar::new(mac::TITLEBAR).traffic_lights(20.0, 21.0))
             .on_close(mac::on_close)
+            .on_focus(mac::on_focus)
             .run();
         return;
     }
@@ -1711,6 +1722,38 @@ mod tests {
         s.binds.push(Bind { id: 1000, chord: TextEdit::new("super+banana"), command: TextEdit::new("close") });
         assert!(save(&mut s).is_err(), "bad chord blocks saving");
         assert!(!std::fs::read_to_string(&path).unwrap().contains("banana"));
+
+        // macOS's window saves by itself (`mac::write`). A shortcut that can't be saved is said
+        // to be wrong, and the rest is saved without it.
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let mut s = init();
+        s.binds.push(Bind { id: 1000, chord: TextEdit::new("super+banana"), command: TextEdit::new("close") });
+        s.gaps_inner = 13.0;
+        mac::write(&mut s);
+        assert!(mac::problem(&s).is_some_and(|p| p.contains("banana")), "{:?}", mac::problem(&s));
+        assert!(read().contains("gaps_inner = 13") && !read().contains("banana"));
+        assert_eq!(s.binds.last().unwrap().chord.text, "super+banana", "it's still there to mend");
+        s.binds.pop();
+        // A half-changed one keeps its saved form.
+        let q = s.binds.iter().position(|b| b.command.text == "close").unwrap();
+        let chord = s.binds[q].chord.text.clone();
+        s.binds[q].command = TextEdit::new("clo");
+        mac::write(&mut s);
+        assert_eq!(toml::from_str::<Config>(&read()).unwrap().keybinds[&chord], "close");
+        // Edited outside: read again, not written over.
+        std::fs::write(&path, read().replace("gaps_inner = 13", "gaps_inner = 21")).unwrap();
+        s.gaps_outer = 33.0;
+        mac::write(&mut s);
+        assert_eq!((s.gaps_inner, mac::problem(&s)), (21.0, None));
+        assert!(read().contains("gaps_inner = 21") && !read().contains("gaps_outer = 33"));
+        // A file lattice can't read is left alone.
+        let bad = read().replace("gaps_inner = 21", "gaps_inner = \"21\"");
+        std::fs::write(&path, &bad).unwrap();
+        let mut s = init();
+        s.gaps_outer = 34.0;
+        mac::write(&mut s);
+        assert!(mac::problem(&s).is_some_and(|p| p.contains("mistake")));
+        assert_eq!(read(), bad);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1884,6 +1927,17 @@ float = true
         assert!(out.find("Builds").unwrap() < out.find("[keybinds]").unwrap(), "new ignores go with the others:\n{out}");
         assert_eq!(cfg.rules.iter().filter(|r| r.ignore).count(), 6);
         assert_eq!(cfg.rules[0].workspace, Some(3));
+    }
+
+    #[test]
+    fn writing_binds_keeps_the_comments_among_them() {
+        let bind = |c: &str, m: &str| Bind { id: 0, chord: TextEdit::new(c), command: TextEdit::new(m) };
+        let mut doc: DocumentMut = "[keybinds]\n# moving\n\"alt+left\" = \"focus left\"\n\n# terminal\n\"alt+return\" = \"exec a\" # mine\n\"alt+q\" = \"close\"\n".parse().unwrap();
+        let same = doc.to_string();
+        write_binds(&mut doc, &[bind("alt+left", "focus left"), bind("alt+return", "exec a"), bind("alt+q", "close")]);
+        assert_eq!(doc.to_string(), same, "nothing changed, nothing written");
+        write_binds(&mut doc, &[bind("alt+left", "focus left"), bind("alt+return", "exec b"), bind("alt+w", "close"), bind("", "")]);
+        assert_eq!(doc.to_string(), "[keybinds]\n# moving\n\"alt+left\" = \"focus left\"\n\n# terminal\n\"alt+return\" = \"exec b\" # mine\n\"alt+w\" = \"close\"\n");
     }
 
     #[test]

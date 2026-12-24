@@ -115,6 +115,8 @@ pub struct Wm {
     pub quit: bool,
     /// Quitting for another lattice: the parked windows are left to it (`shared::hand_over`).
     handing_over: bool,
+    /// Whether the OS let lattice see and move windows when it started.
+    sees_windows: bool,
     /// Taking in windows that were already open: they're tiled once all of them are in.
     adopting: bool,
     pub reload_keymap: bool,
@@ -213,6 +215,7 @@ impl Wm {
             hidden: HashMap::new(),
             quit: false,
             handing_over: false,
+            sees_windows: crate::platform::process::may_control_windows(),
             adopting: false,
             reload_keymap: false,
             border: crate::border::Border::new(cfg.border.clone()),
@@ -1775,7 +1778,9 @@ impl Wm {
     /// Writes `state.json` if something it keeps changed. The WM loop calls this once per
     /// batch, so it's as current as the last thing that happened if lattice crashes.
     pub fn save_state(&mut self) {
-        if !std::mem::take(&mut self.state_dirty) {
+        // Not allowed to see windows (macOS, until Accessibility is on), it would write down that
+        // there are none, over what the last lattice knew.
+        if !std::mem::take(&mut self.state_dirty) || !self.sees_windows {
             return;
         }
         let Ok(json) = serde_json::to_string(&self.snapshot()) else { return };

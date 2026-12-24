@@ -157,7 +157,14 @@ pub fn relaunch(bundle: &Path, keep: bool) -> Result<(), String> {
     let lock = super::process::instance_lock_path(crate::WM_INSTANCE);
     // The lattice holding the lock has its file open (lsof lists it). Up to 30 s, then open
     // anyway: a lattice still running makes the new one exit, which is no worse.
-    const WAIT: &str = r#"i=0; while [ "$i" -lt 150 ] && /usr/sbin/lsof -t "$1" >/dev/null 2>&1; do sleep 0.2; i=$((i+1)); done; /usr/bin/open "$2" || "$2/Contents/MacOS/lattice" --restore"#;
+    // `-n`: the settings and welcome windows are lattice.app too, and plain `open` would bring
+    // one of them forward instead. If no lattice has the lock 20 s later, the windows the last
+    // one left parked are brought back.
+    const WAIT: &str = r#"up() { /usr/sbin/lsof -t "$1" >/dev/null 2>&1; }
+i=0; while [ "$i" -lt 150 ] && up "$1"; do sleep 0.2; i=$((i+1)); done
+/usr/bin/open -n "$2"
+i=0; while [ "$i" -lt 100 ]; do up "$1" && exit 0; sleep 0.2; i=$((i+1)); done
+exec "$2/Contents/MacOS/lattice" --restore"#;
     Command::new("/bin/sh")
         .arg("-c")
         .arg(WAIT)

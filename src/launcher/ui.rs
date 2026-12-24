@@ -750,7 +750,8 @@ fn build(s: &State, cx: &mut Cx<State>) -> El {
         .single_line()
         .grow(1.0)
         .color(t.foreground)
-        .placeholder(placeholder, t.muted)
+        // A hair's breadth off the caret, in the quiet look.
+        .placeholder(if t.quiet { format!("\u{200a}{placeholder}") } else { placeholder.to_string() }, t.muted)
         .caret(t.accent, t.accent.alpha(0.35))
         .on_edit(|s: &mut State| &mut s.query)
         .on_input_key(on_key)
@@ -1023,7 +1024,7 @@ fn setup_body(s: &State, t: &Style) -> El {
             .center()
             .gap(6.0)
             .child(text("No setups yet").font(TextStyle::new(14.5, 550.0)).color(t.foreground))
-            .child(text("Make one in Settings › Workspaces").font(TextStyle::new(12.5, 450.0)).color(t.muted));
+            .child(text("Make one in Settings › Setups").font(TextStyle::new(12.5, 450.0)).color(t.muted));
     }
     if s.setup_hits.is_empty() {
         return message(&format!("No setups match \u{201c}{}\u{201d}", s.query.text.trim()), t);
@@ -1074,7 +1075,8 @@ fn thumb(th: &super::SetupThumb, on: bool, t: &Style) -> El {
         let (x, y) = (ox + r[0] * bw + 1.5, oy + r[1] * bh + 1.5);
         let (w, h) = ((r[2] * bw - 3.0).max(2.0), (r[3] * bh - 3.0).max(2.0));
         let a = if k == 0 { 0.85 } else { 0.5 };
-        screen = screen.child(el().absolute(x, y).size(w, h).radius(2.0).fill(t.accent.alpha(a)));
+        let fill = if t.quiet && !on { t.foreground.alpha(a * 0.45) } else { t.accent.alpha(a) };
+        screen = screen.child(el().absolute(x, y).size(w, h).radius(2.0).fill(fill));
     }
     let badge = row()
         .h(13.0)
@@ -1134,14 +1136,19 @@ fn setup_row(s: &State, i: usize, entry: &SetupEntry, positions: &[usize], t: &S
         .child(right)
 }
 
-/// "super+alt+1" as key caps: Win Alt 1 (Cmd Option 1 on macOS).
+/// "super+alt+1" as key caps: Win Alt 1 (⌥ ⌘ 1 on macOS, which puts ⌘ last).
 fn key_caps(chord: &str, t: &Style) -> El {
-    chord.split('+').map(str::trim).filter(|k| !k.is_empty()).fold(row().gap(4.0).center_y(), |r, k| {
+    let mut keys: Vec<&str> = chord.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
+    if cfg!(target_os = "macos") {
+        let order = |k: &str| ["ctrl", "control", "alt", "shift", "super", "win", "mod4", "meta"].iter().position(|m| m.eq_ignore_ascii_case(k)).unwrap_or(9);
+        keys.sort_by_key(|k| order(k));
+    }
+    keys.into_iter().fold(row().gap(4.0).center_y(), |r, k| {
         let label = match k.to_ascii_lowercase().as_str() {
-            "super" | "win" | "mod4" | "meta" => if cfg!(target_os = "macos") { "Cmd" } else { "Win" }.to_string(),
-            "ctrl" | "control" => "Ctrl".to_string(),
-            "alt" => if cfg!(target_os = "macos") { "Option" } else { "Alt" }.to_string(),
-            "shift" => "Shift".to_string(),
+            "super" | "win" | "mod4" | "meta" => if cfg!(target_os = "macos") { "⌘" } else { "Win" }.to_string(),
+            "ctrl" | "control" => if cfg!(target_os = "macos") { "⌃" } else { "Ctrl" }.to_string(),
+            "alt" => if cfg!(target_os = "macos") { "⌥" } else { "Alt" }.to_string(),
+            "shift" => if cfg!(target_os = "macos") { "⇧" } else { "Shift" }.to_string(),
             other if other.len() == 1 => other.to_uppercase(),
             other => other.to_string(),
         };
@@ -1356,7 +1363,15 @@ fn footer(s: &State, t: &Style) -> El {
         if s.mode == Mode::Apps && s.query.text.is_empty() {
             for (prefix, name) in [(&s.files.prefix, "Files"), (&s.windows.prefix, "Windows"), (&s.commands.prefix, "Commands")] {
                 if !prefix.is_empty() {
-                    modes = modes.child(hint(name, &[prefix.as_str()], t));
+                    // Typed, not a shortcut: the letter, then a space. A click types it for you.
+                    let typed = format!("{prefix} ");
+                    modes = modes.child(
+                        hint(name, &[prefix.as_str(), "space"], t).key(format!("mode-{name}")).role("button").label(format!("Search {name}")).hit().cursor(rune::Cursor::Pointer).on_press(move |s: &mut State| {
+                            s.query.replace_text(typed.clone());
+                            s.query.set_caret(typed.len());
+                            s.edited();
+                        }),
+                    );
                 }
             }
         }
@@ -1385,7 +1400,7 @@ fn hint(label: &str, keys: &[&str], t: &Style) -> El {
                 .radius(5.0)
                 .center()
                 .fill(chip_fill(t))
-                .child(text(k.to_string()).font(TextStyle::new(11.5, 600.0)).color(t.muted)),
+                .child(text(k.to_string()).font(TextStyle::new(if t.quiet && *k == "↩" { 15.0 } else { 11.5 }, if t.quiet { 500.0 } else { 600.0 })).color(t.muted)),
         )
     });
     row()

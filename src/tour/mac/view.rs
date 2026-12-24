@@ -26,7 +26,7 @@ pub(super) fn view(s: &Welcome, cx: &mut Cx<Welcome>) -> El {
         .items_center()
         .gap(9.0)
         .transition(Transition::asymmetric(Transition::opacity().combined(Transition::offset(0.0, 8.0)), Transition::none()))
-        .child(text(title(page)).font(ty::HERO).color(l.text))
+        .child(text(title(s, page)).font(ty::HERO).color(l.text))
         // Two lines high whatever it says, so what's under it stays put.
         .child(row().h(44.0).items_start().justify_center().child(text(lead(s, page)).font(ty::LEAD).color(l.secondary).wrap().align(rune::Align::Center).max_w(470.0)))
         .child(row().w_full().h(70.0).pt(6.0).center().child(task(s, &l, page)));
@@ -42,13 +42,14 @@ pub(super) fn view(s: &Welcome, cx: &mut Cx<Welcome>) -> El {
         .child(footer(s, &l))
 }
 
-fn title(page: Page) -> &'static str {
+fn title(s: &Welcome, page: Page) -> &'static str {
     match page {
         Page::Hello => "Welcome to lattice",
+        Page::Permission if s.trusted => "Permission granted",
         Page::Permission => "First, a permission",
         Page::Layout => "How should windows line up?",
         Page::Workspaces => "A workspace for each thing",
-        Page::Launcher => "Open anything by typing",
+        Page::Launcher => "Open apps by typing",
         Page::Ready => "You\u{2019}re all set",
     }
 }
@@ -60,7 +61,7 @@ fn lead(s: &Welcome, page: Page) -> String {
         Page::Permission => "macOS calls it Accessibility. It\u{2019}s how lattice\nmoves windows and hears your shortcuts.".into(),
         Page::Layout => format!("Start with one. {} goes to the next whenever you like.", keys::inline(&chord(s, "layout next", "alt+backslash"))),
         Page::Workspaces => "Work on one, messages on another. Switching is instant.".into(),
-        Page::Launcher => "Apps, files and open windows, from a few letters.".into(),
+        Page::Launcher => "A few letters and Return. It finds files and open windows too.".into(),
         Page::Ready => "These are the keys to remember. The rest are in Settings.".into(),
     }
 }
@@ -107,7 +108,7 @@ fn tick(l: &Look) -> El {
 
 fn permission(s: &Welcome, l: &Look) -> El {
     if s.trusted {
-        return row().gap(10.0).center_y().child(tick(l)).child(text("Allowed").font(ty::LEAD).color(l.text));
+        return tick(l).scale(1.3);
     }
     let ask = form::big_button(l, "allow", if s.asked { "Open System Settings" } else { "Allow\u{2026}" }, if s.asked { Weight::Plain } else { Weight::Primary }, |s: &mut Welcome, tx| {
         if !rune::is_headless() {
@@ -144,7 +145,7 @@ fn layouts(s: &Welcome, l: &Look) -> El {
                 .checked(on)
                 .label(name.to_string())
                 .hit()
-                .w(176.0)
+                .w(186.0)
                 .h(58.0)
                 .px(10.0)
                 .gap(11.0)
@@ -180,10 +181,15 @@ fn remember(s: &Welcome, l: &Look) -> El {
             .child(caps.iter().fold(row().gap(4.0), |r, k| r.child(keys::cap(l, k, Size::Small, false))))
     };
     let of = |command: &str, fallback: &str| keys::caps(&chord(s, command, fallback));
+    // The four of them as one, while they're all on the arrows.
+    let mut arrows = of("focus left", "alt+left");
+    if arrows.last().is_some_and(|k| k == "←") {
+        *arrows.last_mut().expect("a key") = "← ↑ ↓ →".into();
+    }
     row()
         .gap(36.0)
         .child(col().gap(2.0).child(line("Open the launcher", of("launcher", "alt+space"))).child(line("Switch workspace", numbers)))
-        .child(col().gap(2.0).child(line("Next layout", of("layout next", "alt+backslash"))).child(line("Settings", of("settings", "super+alt+comma"))))
+        .child(col().gap(2.0).child(line("Move focus", arrows)).child(line("Settings", of("settings", "super+alt+comma"))))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -225,7 +231,7 @@ fn desktop(s: &Welcome, l: &Look, page: Page) -> El {
         h,
         windows: Vec::new(),
         border: Some(Border { color: l.accent, width: 1.75, glow: 8.0, strength: 0.42 }),
-        strip: Strip::Pill { top: false, align: 0.5 },
+        strip: Strip::Pill { top: false, align: 0.5, look: stage::Pill::standard(w) },
         strip_shown: false,
         spaces: vec![(1, vec![App::Safari, App::Notes, App::Terminal]), (2, vec![App::Messages, App::Calendar]), (3, vec![App::Music])],
         active: 1,
@@ -256,7 +262,7 @@ fn desktop(s: &Welcome, l: &Look, page: Page) -> El {
             scene.spaces.pop();
         }
     }
-    stage::display(l, &scene, RADIUS)
+    stage::display(l, &scene, RADIUS, true)
 }
 
 const GAPS: (f32, f32) = (7.0, 9.0);
@@ -316,7 +322,7 @@ fn switch_picture(s: &Welcome, l: &Look) -> El {
     let (w, h) = STAGE;
     let on = s.trusted || matches!(s.beat, 2 | 3);
     let ink = if l.dark { Color::WHITE } else { Color::BLACK };
-    let (pw, ph) = (400.0, 214.0);
+    let (pw, ph) = (400.0, 196.0);
     let line = |name: &str, mark: El, on: bool, dim: bool| {
         let track = if on { l.accent } else { l.kit.c.layer_04 };
         row()
@@ -328,7 +334,8 @@ fn switch_picture(s: &Welcome, l: &Look) -> El {
             .center_y()
             .opacity(if dim { 0.45 } else { 1.0 })
             .child(mark)
-            .child(text(name.to_string()).font(TextStyle::new(13.0, 500.0)).color(l.text).grow(1.0))
+            // The other apps are only there to show it's a list.
+            .child(if dim { row().grow(1.0).child(el().size(if on { 74.0 } else { 104.0 }, 7.0).radius(3.5).fill(ink.alpha(0.22))) } else { text(name.to_string()).font(TextStyle::new(13.0, 500.0)).color(l.text).grow(1.0) })
             .child(
                 el().size(36.0, 18.0)
                     .radius(9.0)
@@ -357,16 +364,15 @@ fn switch_picture(s: &Welcome, l: &Look) -> El {
                 .border(l.hair, l.separator)
                 .child(line("lattice", mark(l, 22.0), on, false))
                 .child(hair())
-                .child(line("Another app", blank(), false, true))
+                .child(line("first", blank(), false, true))
                 .child(hair())
-                .child(line("One more", blank(), true, true)),
+                .child(line("second", blank(), true, true)),
         );
     // Over the switch from the second beat; it waits off to the side first.
     let sx = (w + pw) / 2.0 - 14.0 - 14.0 - 16.0;
     let sy = (h - ph) / 2.0 + 4.0 + 48.0 + 24.0;
     let (px, py) = if s.beat == 0 || s.beat == 4 { (sx - 150.0, sy + 116.0) } else { (sx, sy) };
     let pointer = icon(&POINTER, 24.0)
-        .icon_one_color()
         .key("pointer")
         .absolute(px, py)
         .motion(Spring::new(0.55, 0.0))

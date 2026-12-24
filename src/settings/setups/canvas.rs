@@ -263,7 +263,8 @@ pub(super) fn canvas(s: &S, p: &P, w: &SetupWorkspace, d: &Defaults, m: usize, l
         }
     }
     // The monitor shown can be taken out of the setup (one always stays).
-    if live && drag.is_none() && s.ed.count() > 1 {
+    // On macOS the button is by the monitor's name instead: over a tile it reads as the app's.
+    if live && drag.is_none() && s.ed.count() > 1 && p.mac.is_none() {
         let k = kit(p);
         let delete = rune_kit::IconButton::new(&TRASH)
             .variant(rune_kit::IconButtonVariant::Ghost)

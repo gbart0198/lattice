@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use super::ipc::{self, KIND_APPLY, KIND_HAND_OVER, KIND_QUIT, KIND_RELOAD, KIND_TOUR_RECT, KIND_TOUR_STATUS};
+use super::ipc::{self, KIND_APPLY, KIND_HAND_OVER, KIND_HOLD_KEYS, KIND_QUIT, KIND_RELOAD, KIND_TOUR_RECT, KIND_TOUR_STATUS};
 use crate::ipc::KIND_REPLY;
 
 /// The running lattice, as another process reaches it.
@@ -56,6 +56,11 @@ impl Lattice {
     /// Asks it to read config.toml again; false if the message couldn't be sent.
     pub fn reload(&self) -> bool {
         self.tell(KIND_RELOAD, 0)
+    }
+
+    /// Has its keybinds pass keys on for a moment (`true`, said again to go on), or not any more.
+    pub fn hold_keys(&self, hold: bool) {
+        self.tell(KIND_HOLD_KEYS, hold as u64);
     }
 
     /// `reload` after the settings window saved: workspaces keep their own layouts.

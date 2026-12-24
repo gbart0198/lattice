@@ -72,6 +72,9 @@ pub fn key_down(mods: u8, key: u32, escape: bool) -> Key {
         shared::tour_escape();
         return Key::Swallow;
     }
+    if shared::keys_held() {
+        return Key::Pass;
+    }
     match KEYMAP.read().ok().and_then(|k| k.as_ref()?.get(&(mods, key)).cloned()) {
         Some(cmd) => Key::Run(cmd),
         None => Key::Pass,

@@ -169,6 +169,11 @@ impl Welcome {
         if !std::mem::replace(&mut self.left, true) && !rune::is_headless() {
             self.keep_layout();
             finish(false);
+            if !process::may_control_windows() && !self.asked {
+                // Closed before it came to that: macOS asks instead, or lattice would sit there
+                // able to do nothing and nobody the wiser.
+                process::ask_to_control_windows(false);
+            }
             if control::find().is_none() && process::may_control_windows() {
                 start_lattice(&[]);
             }
