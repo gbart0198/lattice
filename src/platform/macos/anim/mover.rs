@@ -135,7 +135,7 @@ fn run(h: WindowId, me: u64) {
             j.moving.then_some(j.heading)
         });
         let Some(Some(to)) = to else { return };
-        win::move_to(h, to);
+        win::move_to(h, to, || mine(h, me, |_| ()).is_some());
         let ours = mine(h, me, |j| j.moving = false).is_some();
         CHANGED.notify_all();
         if !ours {

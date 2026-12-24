@@ -202,6 +202,8 @@ pub fn cover(mtm: MainThreadMarker, scene: Scene, gone: &[Thumb], raised: &[Thum
                 lift(&c.group, scene.order.iter().find(|o| o.0 == c.face.window).map_or(0.0, |o| o.1));
             }
             p.up = true;
+            // Said again each time: where it is on AppKit's map depends on the main monitor too.
+            p.window.setFrame_display(screens::cocoa_rect(p.monitor), false);
             p.window.orderFrontRegardless();
         }
         s.change(gone, raised, outline);

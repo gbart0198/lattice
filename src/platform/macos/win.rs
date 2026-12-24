@@ -428,18 +428,26 @@ pub(super) fn restore_all_enhanced() {
 /// both show together. The size is said again if it didn't take (the monitor the window is
 /// leaving can clamp it).
 fn set_frame(el: &Element, pid: i32, r: Rect) {
+    set_frame_while(el, pid, r, || true);
+}
+
+/// `set_frame`, as long as it's still `wanted` once the app has taken the size: by then the
+/// window may have been sent somewhere else.
+fn set_frame_while(el: &Element, pid: i32, r: Rect, wanted: impl Fn() -> bool) {
     enhanced_off(pid);
     let size = || el.set_size("AXSize", CGSize { width: points(r.w), height: points(r.h) });
     let now = frame_of(el);
     let sizes = now.is_none_or(|n| (n.w, n.h) != (r.w, r.h));
-    if sizes && size() == kAXErrorCannotComplete {
-        // Hung: each further question would take as long to go unanswered.
+    // It may do as told once it's no longer hung, but each question until then takes as long to
+    // go unanswered.
+    let hung = sizes && size() == kAXErrorCannotComplete;
+    if !wanted() {
         return;
     }
     if now.is_none_or(|n| (n.x, n.y) != (r.x, r.y)) {
         el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
     }
-    if sizes && frame_of(el).is_none_or(|n| (n.w, n.h) != (r.w, r.h)) {
+    if sizes && !hung && frame_of(el).is_none_or(|n| (n.w, n.h) != (r.w, r.h)) {
         size();
     }
 }
@@ -453,7 +461,7 @@ fn set_position(el: &Element, pid: i32, x: i32, y: i32) {
 /// Moves a window so its frame lands on `target`, out of the Dock first if it's minimized.
 pub fn place(id: WindowId, target: Rect) {
     mover::release(id);
-    move_to(id, target);
+    move_to(id, target, || true);
 }
 
 /// How long each app's windows took to get to their last tiles, where that changed their size:
@@ -510,8 +518,8 @@ pub fn place_all(windows: &[(WindowId, Rect)], placed: impl FnOnce()) {
     });
 }
 
-/// `place`, for `anim::mover`.
-pub(super) fn move_to(id: WindowId, target: Rect) {
+/// `place`, for `anim::mover`, given up halfway when it's no longer `wanted`.
+pub(super) fn move_to(id: WindowId, target: Rect, wanted: impl Fn() -> bool) {
     if let Some(p) = lock(&HIDDEN).get_mut(&id) {
         p.home = target;
         return;
@@ -520,7 +528,7 @@ pub(super) fn move_to(id: WindowId, target: Rect) {
     if el.bool("AXMinimized") == Some(true) {
         el.set_bool("AXMinimized", false);
     }
-    set_frame(&el, pid, target);
+    set_frame_while(&el, pid, target, wanted);
     // A window being shown is headed here now, not where it was shown to.
     if let Some(r) = lock(&REVEALS).get_mut(&id) {
         let now = Instant::now();

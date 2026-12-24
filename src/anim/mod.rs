@@ -498,7 +498,8 @@ impl<B: Backend> Animator<B> {
 
     /// Which window's preview carries the focus border along (none if it isn't animating).
     pub fn outline(&mut self, h: Option<WindowId>) {
-        let t = h.and_then(|h| self.anims.get(&h)).map(|a| a.thumb);
+        // One that has landed has its own border back.
+        let t = h.and_then(|h| self.anims.get(&h)).filter(|a| a.stage != Stage::Landing).map(|a| a.thumb);
         self.backend.outline(t);
     }
 
