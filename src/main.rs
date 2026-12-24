@@ -325,6 +325,10 @@ fn main() {
         return;
     }
     if has("--restore") {
+        if !process::may_control_windows() {
+            eprintln!("lattice isn't allowed to move windows: turn it on in System Settings > Privacy & Security > Accessibility");
+            std::process::exit(1);
+        }
         shared::recover_hidden_from_last_run();
         return;
     }
@@ -402,7 +406,9 @@ fn main() {
     // Take the windows a lattice that restarted left for this one, or bring back anything a
     // killed or crashed run left hidden. While macOS doesn't let lattice move windows neither can
     // work, and what those files say is kept for the start that can.
-    if process::may_control_windows() && !shared::resume() {
+    let allowed = process::may_control_windows();
+    shared::set_started_allowed(allowed);
+    if allowed && !shared::resume() {
         shared::recover_hidden_from_last_run();
     }
     let cfg = config::load();

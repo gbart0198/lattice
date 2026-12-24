@@ -80,7 +80,7 @@ fn restart_when_trusted(bundle: std::path::PathBuf) {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         log::info!("macOS: Accessibility allowed; restarting lattice");
-        if let Err(e) = super::update::relaunch(&bundle, false) {
+        if let Err(e) = super::update::relaunch(&bundle, false, None) {
             log::error!("macOS: {e}; start lattice again yourself");
         }
     };

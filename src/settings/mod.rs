@@ -580,7 +580,7 @@ fn document(s: &S) -> Result<String, String> {
     }
     let mut chords = std::collections::HashSet::new();
     let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::default_config().to_string());
+    let text = config::text().map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("config.toml doesn't parse: {e}"))?;
     for b in &s.binds {
         if let Some(e) = bind_errors(b) {
@@ -704,25 +704,9 @@ fn notify_reload() -> bool {
     crate::platform::control::find().is_some_and(|l| if cfg!(target_os = "macos") { l.apply() } else { l.reload() })
 }
 
-/// Quits the running lattice the clean way (restores hidden windows) and starts it again. (On
-/// macOS they stay where they are for the new one: `mac::restart_lattice`.)
+/// Quits the running lattice and starts it again.
 fn restart_lattice() -> Result<(), String> {
-    use crate::platform::control;
-    if cfg!(target_os = "macos") {
-        return mac::restart_lattice();
-    }
-    if let Some(lattice) = control::find() {
-        lattice.quit();
-        let start = std::time::Instant::now();
-        while control::find().is_some() && start.elapsed() < std::time::Duration::from_secs(5) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        // The process lingers a moment after its window goes; let its single-instance lock go.
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    crate::platform::update::restart()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1754,6 +1738,13 @@ mod tests {
         mac::write(&mut s);
         assert!(mac::problem(&s).is_some_and(|p| p.contains("mistake")));
         assert_eq!(read(), bad);
+        // Nor is one that isn't text.
+        std::fs::write(&path, b"# caf\xe9\n[general]\ngaps_inner = 9\n").unwrap();
+        s.gaps_outer = 35.0;
+        mac::write(&mut s);
+        mac::write(&mut s);
+        assert!(mac::problem(&s).is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"# caf\xe9\n[general]\ngaps_inner = 9\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 

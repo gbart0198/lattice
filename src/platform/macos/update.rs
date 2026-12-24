@@ -54,11 +54,10 @@ pub fn install(dmg: &Path, version: &str) -> Result<(), String> {
     };
     swap(&bundle, &staged)?;
     log::info!("update: lattice.app is now {version}");
-    if checked.adhoc {
-        reset_permissions(&checked.id);
-    }
-    // With its permissions reset the new one can't move anything until it's allowed again.
-    relaunch(&bundle, !checked.adhoc)
+    // Signed ad hoc, the new one isn't the lattice that was allowed to move windows: the old
+    // entries go and it asks again. It can't take parked windows over until then, so they all
+    // come back first.
+    relaunch(&bundle, !checked.adhoc, checked.adhoc.then_some(checked.id.as_str()))
 }
 
 /// Mounts the disk image (read-only, kept out of Finder), copies its lattice.app to `to`, and
@@ -138,39 +137,50 @@ fn swap(bundle: &Path, staged: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets the permissions granted to the old signature, so the new lattice can ask for them
-/// again. Without this, System Settings shows lattice as allowed while it isn't.
-fn reset_permissions(id: &str) {
-    for service in ["Accessibility", "ScreenCapture"] {
-        match run(Command::new("/usr/bin/tccutil").args(["reset", service, id])) {
-            Ok(_) => log::info!("update: reset the {service} permission; the new lattice asks again"),
-            Err(e) => log::warn!("update: couldn't reset the {service} permission: {e}"),
-        }
-    }
+/// Restarts the running lattice from its settings window: windows on hidden workspaces stay
+/// where they are for the new one to take over.
+pub fn restart() -> Result<(), String> {
+    let target = match running_bundle() {
+        Some(b) => b,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    relaunch(&target, true, None)
 }
 
-/// Opens `bundle` once the running lattice has quit, and asks it to quit. With `keep`, windows
-/// on hidden workspaces stay put for the new one to take over; without it (the new one may not
-/// be allowed to move windows yet) they all come back on screen first. Works from the WM process
-/// itself and from the settings window.
-pub fn relaunch(bundle: &Path, keep: bool) -> Result<(), String> {
-    let lock = super::process::instance_lock_path(crate::WM_INSTANCE);
-    // The lattice holding the lock has its file open (lsof lists it). Up to 30 s, then open
-    // anyway: a lattice still running makes the new one exit, which is no worse.
-    // `-n`: the settings and welcome windows are lattice.app too, and plain `open` would bring
-    // one of them forward instead. If no lattice has the lock 20 s later, the windows the last
-    // one left parked are brought back.
-    const WAIT: &str = r#"up() { /usr/sbin/lsof -t "$1" >/dev/null 2>&1; }
-i=0; while [ "$i" -lt 150 ] && up "$1"; do sleep 0.2; i=$((i+1)); done
-/usr/bin/open -n "$2"
+/// Starts `$2` (lattice.app, or a bare binary) once no lattice holds the lock `$1`. Then, should
+/// none have it 20 s later, brings back the windows the last one left parked. A lattice slow to
+/// quit is waited for: started too soon, the new one would find the lock taken and give up,
+/// leaving nobody to the windows handed over.
+///
+/// - The lattice holding the lock has its file open, so `lsof` lists it.
+/// - `$3`, when given, is a bundle whose permissions are forgotten in between: granted to the old
+///   signature, System Settings would show lattice as allowed while it isn't. Not while the old
+///   one still needs them to put its windows back.
+/// - `open -n`: the settings and welcome windows are lattice.app too, and plain `open` would bring
+///   one of them forward instead of starting it.
+const RELAUNCH: &str = r#"up() { /usr/sbin/lsof -t "$1" >/dev/null 2>&1; }
+i=0; while up "$1"; do i=$((i+1)); [ "$i" -gt 3000 ] && exit 1; sleep 0.2; done
+if [ -n "$3" ]; then for s in Accessibility ScreenCapture; do /usr/bin/tccutil reset "$s" "$3"; done; fi
+case "$2" in
+  *.app) exe="$2/Contents/MacOS/lattice"; /usr/bin/open -n "$2" ;;
+  *) exe="$2"; "$2" & ;;
+esac
 i=0; while [ "$i" -lt 100 ]; do up "$1" && exit 0; sleep 0.2; i=$((i+1)); done
-exec "$2/Contents/MacOS/lattice" --restore"#;
+exec "$exe" --restore"#;
+
+/// Starts `target` once the running lattice has quit, and asks it to quit. With `keep`, windows
+/// on hidden workspaces stay put for the new one to take over; without it (the new one may not
+/// be allowed to move windows yet) they all come back on screen first. `reset`: the bundle whose
+/// permissions go with the old version (`RELAUNCH`). Works from the WM process itself and from
+/// the settings window, and goes on if that closes.
+pub fn relaunch(target: &Path, keep: bool, reset: Option<&str>) -> Result<(), String> {
     Command::new("/bin/sh")
         .arg("-c")
-        .arg(WAIT)
+        .arg(RELAUNCH)
         .arg("lattice-relaunch")
-        .arg(&lock)
-        .arg(bundle)
+        .arg(super::process::instance_lock_path(crate::WM_INSTANCE))
+        .arg(target)
+        .arg(reset.unwrap_or_default())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -250,6 +260,33 @@ mod tests {
         swap(&bundle, &staged).unwrap();
         assert!(bundle.join("Contents/MacOS/lattice").exists());
         assert!(!staged.exists() && !dir.join(".lattice-old.app").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The script over stand-ins: a "lattice" is a program that holds the lock file open.
+    #[test]
+    fn relaunching_waits_starts_and_falls_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lattice-relaunch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (lock, log) = (dir.join("lock"), dir.join("log"));
+        std::fs::write(&lock, "").unwrap();
+        let program = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho \"{name} $1\" >> '{}'\n{body}\n", log.display())).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let go = |target: &Path| Command::new("/bin/sh").arg("-c").arg(RELAUNCH).arg("t").arg(&lock).arg(target).arg("").status().unwrap();
+        // An old one with the lock for a while, and a new one that takes it.
+        let old = Command::new("/bin/sh").arg("-c").arg(format!("exec 9<'{}'; sleep 1", lock.display())).spawn();
+        let new = program("new", &format!("exec 9<'{}'; sleep 3", lock.display()));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let start = std::time::Instant::now();
+        assert!(go(&new).success());
+        assert!(start.elapsed() > std::time::Duration::from_millis(500), "it waited for the old one");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "new \n", "started once, and not asked to restore");
+        let _ = old.unwrap().wait();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -9,7 +9,7 @@ use rune_kit::{Combobox, ComboboxOption, ComboboxState, Placement, TextInput};
 
 use super::super::setups::catalog::{self, Program};
 use super::super::{Assign, Ignore, S, assign_error, bad_exe, ignore_error};
-use crate::mac::{Look, form, glyphs, ty};
+use crate::mac::{Look, QUICK, form, glyphs, ty};
 
 /// The icons of the apps listed, read as they're first shown.
 #[derive(Default)]
@@ -208,13 +208,13 @@ fn rule(s: &S, l: &Look, id: u64, program: &TextEdit, window: &TextEdit, end: El
                 .center_y()
                 .on_press_tx(move |s: &mut S, tx: &mut Tx| {
                     s.mac.app_open = if s.mac.app_open == Some(id) { None } else { Some(id) };
-                    tx.animated();
+                    tx.motion(QUICK);
                 })
                 .child(badge(s, l, &program.text, &name))
                 .child(words),
         )
         .child(end);
-    let mut out = col().key(format!("rule-{id}")).w_full().child(head);
+    let mut out = form::fold(col().key(format!("rule-{id}")).w_full()).child(head);
     if open {
         out = out.child(col().key("fields").w_full().px(14.0).pl(50.0).pb(12.0).gap(8.0).transition(Transition::opacity()).child(fields()));
     }
@@ -250,7 +250,7 @@ fn fields(l: &Look, program: &TextEdit, window: &TextEdit, remove: impl Fn(&mut 
                 }))
                 .child(form::button(l, "done", "Done", form::Weight::Plain, |s: &mut S, tx| {
                     s.mac.app_open = None;
-                    tx.animated();
+                    tx.motion(QUICK);
                 })),
         )
 }

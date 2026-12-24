@@ -1011,9 +1011,9 @@ fn command_row(s: &State, i: usize, entry: &Entry, positions: &[usize], t: &Styl
         .fill(row_fill(on, t))
         .on_hover(move |s: &mut State| s.selected = i)
         .on_press_tx(move |s: &mut State, tx| s.activate(i, false, tx))
-        .child(icon_or_tile(s, "", initial, t))
+        .child(if t.quiet { tile(command_glyph(t.muted), t) } else { icon_or_tile(s, "", initial, t) })
         .child(col().gap(1.0).grow(1.0).shrink().child(title).child(detail.truncate()))
-        .child(kind)
+        .child(if t.quiet && !armed { el() } else { kind })
 }
 
 fn setup_body(s: &State, t: &Style) -> El {
@@ -1280,11 +1280,12 @@ fn icon_or_tile(s: &State, id: &str, initial: String, t: &Style) -> El {
     if let Some(img) = s.icons.get(id).filter(|img| img.size().is_some()) {
         return el().size(ICON, ICON).pixels_fit(img.pixels(), SurfaceFit::Fit);
     }
-    el().size(ICON, ICON)
-        .radius(8.0)
-        .fill(t.accent.alpha(0.18))
-        .center()
-        .child(text(initial).font(TextStyle::new(13.0, 700.0)).color(t.accent))
+    tile(text(initial).font(TextStyle::new(13.0, if t.quiet { 600.0 } else { 700.0 })).color(if t.quiet { t.muted } else { t.accent }), t)
+}
+
+/// What stands in an icon's place.
+fn tile(mark: El, t: &Style) -> El {
+    el().size(ICON, ICON).radius(8.0).fill(if t.quiet { t.surface } else { t.accent.alpha(0.18) }).center().child(mark)
 }
 
 /// The colour of matched letters.
@@ -1340,21 +1341,18 @@ fn footer(s: &State, t: &Style) -> El {
     } else if s.mode == Mode::Commands {
         if let Some(h) = s.command_hits.get(s.selected) {
             let armed = s.armed.as_ref() == Some(&s.catalog[h.0].key);
-            hints = hints.child(hint(if armed { "Confirm" } else { "Run" }, &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
+            hints = hints.child(hint(if armed { "Confirm" } else { "Run" }, &["↵"], t)).child(navigate(t));
         }
     } else if s.mode == Mode::Windows {
         if !s.window_hits.is_empty() {
-            hints = hints.child(hint("Switch", &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
+            hints = hints.child(hint("Switch", &["↵"], t)).child(navigate(t));
         }
     } else if s.mode == Mode::Setups {
         if !s.setup_hits.is_empty() {
-            hints = hints.child(hint("Restore", &["↵"], t)).child(hint("Navigate", &["↑", "↓"], t));
+            hints = hints.child(hint("Restore", &["↵"], t)).child(navigate(t));
         }
     } else if !s.hits.is_empty() {
-        hints = hints.child(hint("Open", &["↵"], t));
-        if !t.quiet {
-            hints = hints.child(hint("Navigate", &["↑", "↓"], t));
-        }
+        hints = hints.child(hint("Open", &["↵"], t)).child(navigate(t));
     }
     hints = hints.child(hint("Close", &["esc"], t));
     if t.quiet {
@@ -1386,6 +1384,11 @@ fn footer(s: &State, t: &Style) -> El {
         .child(brand)
         .child(spacer())
         .child(hints)
+}
+
+/// The arrows' hint, which the quiet look leaves out.
+fn navigate(t: &Style) -> El {
+    if t.quiet { el().ml(-16.0) } else { hint("Navigate", &["↑", "↓"], t) }
 }
 
 /// "Open ↵": a label and its key caps.

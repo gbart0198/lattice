@@ -36,6 +36,23 @@ pub fn install(installer: &Path, _version: &str) -> Result<(), String> {
         .map_err(|e| format!("couldn't start the installer: {e}"))
 }
 
+/// Quits the running lattice the clean way (restores hidden windows) and starts it again.
+pub fn restart() -> Result<(), String> {
+    use super::control;
+    if let Some(lattice) = control::find() {
+        lattice.quit();
+        let start = std::time::Instant::now();
+        while control::find().is_some() && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The process lingers a moment after its window goes; let its single-instance lock go.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn install_location() -> Option<PathBuf> {
     let key = HSTRING::from(UNINSTALL_KEY);
     let mut buf = [0u16; 1024];

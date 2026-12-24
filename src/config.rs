@@ -666,10 +666,19 @@ pub fn config_path() -> PathBuf {
 
 /// Loads the config, writing the default file first if none exists. Errors fall back to the
 /// built-in defaults and are logged, so a typo never leaves you without keybinds.
+/// config.toml as it is, or the default one when there's none yet. An error is a file that's
+/// there and can't be read, which must never be taken for an empty one and written over.
+pub fn text() -> std::io::Result<String> {
+    match std::fs::read_to_string(config_path()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default_config().to_string()),
+        r => r,
+    }
+}
+
 /// Writes `layout` as `[general] layout` in config.toml, leaving the rest of the file as it is.
 pub fn set_layout(layout: LayoutKind) -> Result<(), String> {
     let path = config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| default_config().to_string());
+    let text = text().map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
     let out = with_layout(&text, layout)?;
     std::fs::write(&path, out).map_err(|e| format!("couldn't write {}: {e}", path.display()))
 }

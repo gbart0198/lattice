@@ -77,6 +77,8 @@ struct Auto {
     unsaved: bool,
     /// Why the last change couldn't be saved yet.
     problem: Option<String>,
+    /// The file turned out to have been changed elsewhere, and a change made here went with it.
+    overtaken: bool,
     /// config.toml as last read or written here. A file that says something else was changed
     /// outside, and is read again rather than written over (`reread`).
     disk: String,
@@ -94,13 +96,20 @@ pub(super) fn watch(s: &mut S) {
     keep_binds(s);
 }
 
+/// The file as it is; one that can't be read at all is told apart by its error.
 fn on_disk() -> String {
-    std::fs::read_to_string(config::config_path()).unwrap_or_default()
+    config::text().unwrap_or_else(|e| format!("{UNREADABLE}{e}"))
 }
+
+/// Starts what `on_disk` says of a file it can't read. No TOML starts with it.
+const UNREADABLE: &str = "\0";
 
 /// What's wrong with a file lattice can't read. The window then shows lattice's defaults, not
 /// what's in the file, so nothing is written until it's mended.
 fn broken(text: &str) -> Option<String> {
+    if let Some(e) = text.strip_prefix(UNREADABLE) {
+        return Some(format!("The settings file can\u{2019}t be read: {e}"));
+    }
     let e = toml::from_str::<config::Config>(text).err()?;
     let line = e.span().map(|at| text[..at.start.min(text.len())].matches('\n').count() + 1);
     let at = line.map_or(String::new(), |n| format!(" on line {n}"));
@@ -215,8 +224,10 @@ pub(super) fn write(s: &mut S) {
     if disk != s.mac.auto.disk {
         log::info!("config.toml changed outside the settings window; reading it again");
         reread(s);
+        s.mac.auto.overtaken = true;
         return;
     }
+    s.mac.auto.overtaken = false;
     if let Some(why) = broken(&disk) {
         s.mac.auto.problem = Some(why);
         return;
@@ -279,6 +290,9 @@ pub(super) fn save_now(s: &mut S) -> Result<(), String> {
     s.mac.app_open = None;
     s.mac.bind_open = None;
     write(s);
+    if s.mac.auto.overtaken {
+        return Err("The settings file was changed elsewhere; this is what it says now".into());
+    }
     s.mac.auto.problem.clone().map_or(Ok(()), Err)
 }
 
@@ -320,37 +334,6 @@ fn hold_keys(s: &mut S, t: f64, tx: &mut Tx) {
     }
 }
 
-/// Restarts lattice without its parked windows coming back on screen in between: the one quitting
-/// leaves them for the next, which is only started once the first has let go of its lock. If the
-/// next never answers, the windows are brought back from here. Blocks; not on the window's thread.
-pub(super) fn restart_lattice() -> Result<(), String> {
-    use crate::platform::{control, process};
-    use std::time::{Duration, Instant};
-    let wait = |what: &dyn Fn() -> bool, secs: u64| {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(secs) {
-            if what() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    };
-    if let Some(lattice) = control::find() {
-        lattice.hand_over();
-    }
-    if !wait(&|| process::single_instance(crate::WM_INSTANCE).is_some(), 15) {
-        // Still running, and still looking after its windows.
-        return Err("lattice didn't quit".into());
-    }
-    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
-    if started.is_ok() && wait(&|| control::find().is_some(), 15) {
-        return Ok(());
-    }
-    crate::shared::recover_hidden_from_last_run();
-    Err(started.err().map_or("lattice didn't start".into(), |e| e.to_string()))
-}
-
 pub(super) fn setup(s: &mut S, wake: rune::Waker) {
     super::setup(s, wake.clone());
     s.saved_ui = bar_fingerprint(s);
@@ -381,7 +364,10 @@ pub(super) fn on_close(s: &mut S, _tx: &mut Tx) {
 
 /// Coming back to the window: the file may have been edited meanwhile.
 pub(super) fn on_focus(s: &mut S, focused: bool, tx: &mut Tx) {
-    if focused && !rune::is_headless() && !s.mac.auto.unsaved && on_disk() != s.mac.auto.disk {
+    // With something typed and not saved yet it's left until that's done (`write`), unless the
+    // file was one lattice couldn't read: then what's shown here was never what's in it.
+    let ours = s.mac.auto.unsaved && broken(&s.mac.auto.disk).is_none();
+    if focused && !rune::is_headless() && !ours && on_disk() != s.mac.auto.disk {
         reread(s);
         tx.instant();
     }
@@ -396,6 +382,11 @@ pub(super) fn on_key(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if matches!(ev.key, Key::Escape) && (s.mac.bind_open.is_some() || s.mac.app_open.is_some()) {
+        // Backing out: nothing typed in an open row has been saved, so the file still has it as
+        // it was.
+        if s.mac.auto.unsaved {
+            reread(s);
+        }
         s.mac.bind_open = None;
         s.mac.app_open = None;
         tx.animated();
@@ -433,7 +424,7 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(14.0)
         .items_center()
-        .transition(Transition::asymmetric(Transition::opacity().combined(Transition::offset(0.0, 4.0)), Transition::none()))
+        .transition(Transition::opacity().combined(Transition::offset(0.0, 4.0)))
         .child(col().w_full().max_w(COLUMN).px(28.0).pt(4.0).pb(28.0).gap(22.0).children(body));
     let mut panel = col()
         .key("panel")
@@ -445,6 +436,8 @@ pub(super) fn view(s: &S, cx: &mut Cx<S>) -> El {
         .fill(l.bg)
         .border(l.hair, l.separator)
         .box_shadow(Shadow { y: 1.0, blur: 4.0, color: Color::BLACK.alpha(if l.dark { 0.30 } else { 0.07 }), ..Shadow::default() })
+        // The pane being left goes at once: two pages over each other read as neither.
+        .child_exit(Transition::none())
         .child(head);
     if tab == 3 {
         // Over the rows, not among them: it shows what they do however far they've scrolled.
@@ -541,6 +534,9 @@ fn note(s: &S, l: &Look) -> Option<El> {
             .child(text(words).font(ty::CAPTION).color(l.secondary).grow(1.0).shrink().wrap())
     };
     let ruled = |e: El| col().key("note-wrap").w_full().motion(QUICK).child(el().w_full().h(l.hair).fill(l.separator)).child(e);
+    if s.mac.auto.overtaken {
+        return Some(ruled(base(l.orange, "The settings file was changed elsewhere, so this shows what it says now. Your last change here wasn\u{2019}t saved.".into())));
+    }
     if let Some(why) = &s.mac.auto.problem {
         return Some(ruled(base(l.orange, format!("Not saved yet. {}", if why.ends_with('.') { why.clone() } else { format!("{why}.") }))));
     }
@@ -552,12 +548,9 @@ fn note(s: &S, l: &Look) -> Option<El> {
             form::Weight::Primary,
             |s: &mut S, _| {
                 s.restart_needed = false;
-                // It waits for the old one to go: not on the window's thread.
-                std::thread::spawn(|| {
-                    if let Err(e) = super::restart_lattice() {
-                        log::error!("restart: {e}");
-                    }
-                });
+                if let Err(e) = super::restart_lattice() {
+                    s.mac.auto.problem = Some(e);
+                }
             },
         ))));
     }

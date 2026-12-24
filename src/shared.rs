@@ -143,6 +143,21 @@ pub fn flush_hidden() {
     save_faded(g.as_ref());
 }
 
+/// Whether lattice was allowed to move windows when it started. Until it is (macOS, before
+/// Accessibility is on) it has hidden nothing and taken nothing over, and the record of what an
+/// earlier lattice hid is for the one that starts once it's allowed.
+static STARTED_ALLOWED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_started_allowed(allowed: bool) {
+    STARTED_ALLOWED.store(allowed, Ordering::SeqCst);
+}
+
+/// Whether windows can be brought back, and so the record of them dropped: allowed from the start,
+/// and still.
+fn may_restore() -> bool {
+    STARTED_ALLOWED.load(Ordering::SeqCst) && crate::platform::process::may_control_windows()
+}
+
 /// Shows every window lattice hid, and makes every one it made transparent opaque again. Safe
 /// to call from a panic hook.
 pub fn restore_hidden() {
@@ -156,9 +171,7 @@ pub fn restore_hidden() {
     }
     drop(g);
     let _ = std::fs::remove_file(faded_path());
-    // Left to the next lattice; or never this one's to touch (macOS, Accessibility off): the
-    // record of what an earlier one hid is still needed.
-    if HANDING_OVER.load(Ordering::SeqCst) || !crate::platform::process::may_control_windows() {
+    if HANDING_OVER.load(Ordering::SeqCst) || !may_restore() {
         return;
     }
     let mut g = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,6 +294,9 @@ pub fn resume() -> bool {
 /// Once the windows are back on their workspaces: any left over from the handover goes back on
 /// screen.
 pub fn finish_resume() {
+    if !may_restore() {
+        return;
+    }
     for h in win::unclaimed() {
         log::info!("{h:#x} was handed over but has no workspace; showing it");
         win::show(h);
@@ -289,8 +305,13 @@ pub fn finish_resume() {
     let _ = std::fs::remove_file(handover_path());
 }
 
-/// Called at startup: shows windows a previous lattice hid and never got to restore.
+/// Called at startup: shows windows a previous lattice hid and never got to restore. Does nothing
+/// while lattice may not move windows.
 pub fn recover_hidden_from_last_run() {
+    if !may_restore() {
+        log::warn!("not allowed to move windows: the ones an earlier lattice hid stay hidden for now");
+        return;
+    }
     if let Ok(text) = std::fs::read_to_string(faded_path()) {
         let mut restored = 0;
         for (hwnd, pid, f) in text.lines().filter_map(parse_faded) {

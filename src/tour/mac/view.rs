@@ -25,7 +25,7 @@ pub(super) fn view(s: &Welcome, cx: &mut Cx<Welcome>) -> El {
         .w_full()
         .items_center()
         .gap(9.0)
-        .transition(Transition::asymmetric(Transition::opacity().combined(Transition::offset(0.0, 8.0)), Transition::none()))
+        .transition(Transition::opacity().combined(Transition::offset(0.0, 8.0)))
         .child(text(title(s, page)).font(ty::HERO).color(l.text))
         // Two lines high whatever it says, so what's under it stays put.
         .child(row().h(44.0).items_start().justify_center().child(text(lead(s, page)).font(ty::LEAD).color(l.secondary).wrap().align(rune::Align::Center).max_w(470.0)))
@@ -38,7 +38,8 @@ pub(super) fn view(s: &Welcome, cx: &mut Cx<Welcome>) -> El {
         .radial_gradient([0.5, 0.16], [620.0, 420.0], [(0.0, light), (1.0, light.alpha(0.0))])
         .child(el().key("top-drag").window_drag().w_full().h(46.0))
         .child(top)
-        .child(col().w_full().grow(1.0).pt(30.0).child(words))
+        // The last page's words go at once, rather than under the new ones.
+        .child(col().w_full().grow(1.0).pt(30.0).child_exit(Transition::none()).child(words))
         .child(footer(s, &l))
 }
 

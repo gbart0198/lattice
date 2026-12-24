@@ -117,15 +117,25 @@ pub fn more<S: 'static>(l: &Look, key: &str, title: &str, summary: &str, open: b
         .hit()
         .cursor(Cursor::Pointer)
         .hover_fill(l.control)
-        .on_press(flip)
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            flip(s);
+            tx.motion(QUICK);
+        })
         .child(icon(&glyphs::CHEVRON_RIGHT, 11.0).color(l.secondary).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(QUICK))
         .child(text(title.to_string()).font(ty::BODY_MEDIUM).color(l.text))
         .child(text(if open { String::new() } else { summary.to_string() }).font(ty::CAPTION).color(l.secondary).grow(1.0).shrink().truncate());
-    let mut out = col().key(format!("{key}-more")).w_full().gap(6.0).child(head);
+    let mut out = fold(col().key(format!("{key}-more")).w_full().gap(6.0)).child(head);
     if open {
         out = out.child(col().key("more-body").w_full().pb(16.0).gap(20.0).transition(Transition::opacity().combined(Transition::offset(0.0, -4.0))).children(body()));
     }
     out
+}
+
+/// For an element that opens to show more under its first row: what's under is cut off at its
+/// edge as it grows, so it never shows over the rows still moving out of the way. Open it with
+/// `tx.motion(QUICK)`, so everything it pushes moves with it.
+pub fn fold(e: El) -> El {
+    e.clip_soft(0.0)
 }
 
 /// How much a button asks to be pressed.

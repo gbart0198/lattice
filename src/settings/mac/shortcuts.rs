@@ -8,7 +8,7 @@ use rune_kit::{ShortcutRecorder, ShortcutRecorderState, TextInput};
 use super::super::{Bind, S, bind_errors};
 use crate::config;
 use crate::mac::keys::{self, Group, Size};
-use crate::mac::{Look, form, glyphs, ty};
+use crate::mac::{Look, QUICK, form, glyphs, ty};
 
 /// The first few, by command.
 const FIRST: [&str; 5] = ["launcher", "window-search", "layout next", "toggle-fullscreen", "close"];
@@ -122,7 +122,7 @@ pub(super) fn pane(s: &S, l: &Look) -> Vec<El> {
             s.next_id += 1;
             s.binds.push(Bind { id, chord: TextEdit::new(""), command: TextEdit::new("") });
             open_bind(s, id);
-            tx.animated();
+            tx.motion(QUICK);
         })));
         out
     });
@@ -155,11 +155,11 @@ fn bind_row(s: &S, l: &Look, i: usize) -> El {
         .hover_fill(l.control)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             if s.mac.bind_open == Some(id) { s.mac.bind_open = None } else { open_bind(s, id) }
-            tx.animated();
+            tx.motion(QUICK);
         })
         .child(text(words).font(ty::BODY_MEDIUM).color(l.text).grow(1.0).shrink().truncate())
         .child(if b.chord.text.trim().is_empty() { text("No keys").font(ty::CAPTION).color(l.secondary) } else { keys::chord(l, &b.chord.text, Size::Small) });
-    let mut out = col().key(format!("bind-{id}")).w_full().child(head);
+    let mut out = form::fold(col().key(format!("bind-{id}")).w_full()).child(head);
     if open {
         out = out.child(editor(s, l, i));
     } else if let Some(e) = bind_errors(b) {
@@ -211,7 +211,7 @@ fn editor(s: &S, l: &Look, i: usize) -> El {
         })))
         .child(row().w_full().gap(12.0).center_y().child(label("Does")).child(command.grow(1.0).shrink()).child(form::button(l, "done", "Done", form::Weight::Plain, |s: &mut S, tx: &mut Tx| {
             s.mac.bind_open = None;
-            tx.animated();
+            tx.motion(QUICK);
         })))
 }
 
@@ -276,13 +276,13 @@ fn run_row(s: &S, l: &Look, family: usize, binds: &[usize]) -> El {
         .hover_fill(l.control)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             s.mac.flip(name);
-            tx.animated();
+            tx.motion(QUICK);
         })
         .child(text(words).font(ty::BODY_MEDIUM).color(l.text))
-        .child(icon(&glyphs::CHEVRON_RIGHT, 9.0).color(l.tertiary).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(crate::mac::QUICK))
+        .child(icon(&glyphs::CHEVRON_RIGHT, 9.0).color(l.tertiary).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(QUICK))
         .child(rune::spacer())
         .child(caps);
-    let mut out = col().key(name).w_full().child(head);
+    let mut out = form::fold(col().key(name).w_full()).child(head);
     if open {
         out = out.child(col().key("run").w_full().pl(14.0).transition(Transition::opacity()).children(binds.iter().map(|i| bind_row(s, l, *i))));
     }
