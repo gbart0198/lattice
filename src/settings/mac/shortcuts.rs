@@ -373,6 +373,8 @@ fn shortcut(chord: &str) -> Option<Shortcut> {
 mod tests {
     use super::*;
 
+    // Rune's idea of Command is Ctrl on Windows, where this pane is never shown.
+    #[cfg(target_os = "macos")]
     #[test]
     fn every_default_chord_survives_the_recorder() {
         for c in config::Config::default().keybinds.keys() {

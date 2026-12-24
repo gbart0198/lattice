@@ -895,7 +895,9 @@ mod tests {
 
     #[test]
     fn a_glide_turned_around_keeps_its_speed_and_still_lands() {
-        let t = timing(AnimStyle::Fancy, Kind::Move);
+        // macOS's fancy timing, on every OS: only a back end that drives glides turns them around
+        // this way.
+        let t = Timing { dur: 400 * MS, curve: Bezier::new(0.32, 0.72, 0.0, 1.0), stagger: Duration::ZERO };
         let start = Instant::now();
         let first = Path { from: Rect::new(0, 0, 500, 100), to: Rect::new(0, 0, 900, 100), start, dur: t.dur, curve: t.curve, kick: [0.0; 4] };
         let turn = start + t.dur / 5;
