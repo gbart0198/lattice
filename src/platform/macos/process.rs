@@ -98,6 +98,12 @@ pub fn control_permission() -> &'static str {
     if macos_major() >= 27 { "Device Control and Data Access" } else { "Accessibility" }
 }
 
+/// Whether "Reduce motion" is on in System Settings (Accessibility, Motion). Safe on any thread,
+/// as the rest of NSWorkspace here.
+pub fn reduce_motion() -> bool {
+    objc2::rc::autoreleasepool(|_| unsafe { objc2::msg_send![&*objc2_app_kit::NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldReduceMotion] })
+}
+
 /// macOS's major version: 27 for 27.2; 0 when it doesn't say.
 fn macos_major() -> u32 {
     let mut buf = [0u8; 32];
@@ -107,8 +113,19 @@ fn macos_major() -> u32 {
     text.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-/// Asks for it: macOS's own question the first time (which also puts lattice in the list), the
-/// list itself after that.
+/// Whether macOS lets lattice take pictures of windows, which `anim` needs (Screen Recording).
+/// Given while lattice runs, it counts from its next start.
+pub fn may_picture_windows() -> bool {
+    unsafe { super::ffi::CGPreflightScreenCaptureAccess() }
+}
+
+/// Has macOS ask for that; it does once, and puts lattice in the list in System Settings.
+pub fn ask_to_picture_windows() {
+    unsafe { super::ffi::CGRequestScreenCaptureAccess() };
+}
+
+/// Asks to control windows: macOS's own question the first time (which also puts lattice in the
+/// list), the list itself after that.
 pub fn ask_to_control_windows(again: bool) {
     if !again {
         super::ax::trusted(true);

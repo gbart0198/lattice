@@ -130,7 +130,10 @@ pub fn run(cfg: Config) {
                             }
                             Err(e) => req.reply.send(Err(e)),
                         },
-                        Op::Query(q) => req.reply.send(Ok(query_json(&wm.state(true), q))),
+                        Op::Query(q) => {
+                            wm.settle_resize();
+                            req.reply.send(Ok(query_json(&wm.state(true), q)))
+                        }
                         // Answered by `ipc::receive`; never queued.
                         Op::Subscribe => {}
                     }

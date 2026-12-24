@@ -1,19 +1,20 @@
 //! `lattice --animation-preview <scene> [fast] [--size WxH]` on macOS: the scenes of
 //! `crate::anim::demo` in a canvas window in the middle of the primary monitor, animated by the
-//! real back end (`super::Native`: snapshots on the overlay). Prints the canvas's screen rect in
+//! real back end (`super::Native`: pictures on a cover). Prints the canvas's screen rect in
 //! pixels, as on Windows (`screencapture -R` wants points: divide by the backing scale).
 //!
 //! The demo runs as lattice does: the animator on a thread of its own (the WM thread's stand-in)
 //! and AppKit's event loop on the main thread, where every window change is queued
 //! (`main_async`), in order with the overlay's. The demo windows are lattice's own borderless
 //! windows, just above normal windows and under the overlay, drawn with layers. They're hidden
-//! and faded the way the real back end does it to other apps' windows: parked off screen, still
-//! drawn, so snapshots of them work. Without the Screen Recording permission the back end has no
-//! snapshots and every window moves at once (issue #46); the preview says so when it starts.
+//! the way the real back end does it to other apps' windows: parked off screen. Without the Screen
+//! Recording permission the back end has no pictures and every window moves at once (issue #46);
+//! the preview says so when it starts.
 //!
 //! `LATTICE_ANIM_TRACE=<file>` records what Core Animation shows: every 2 ms, each preview's
-//! position (its presentation layer), written to `<file>` as CSV (`seconds,preview,x,y`, points)
-//! when the demo ends; and how long each snapshot took, on stderr.
+//! left and right edges (its presentation layer), written to `<file>` as CSV
+//! (`seconds,preview,left,right`, points) when the demo ends; and how long each cover took to
+//! make, on stderr.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,16 +24,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
 use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowStyleMask};
-use objc2_foundation::{NSRect, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::super::ffi::{CACurrentMediaTime, CGColorCreateSRGB, CGColorRelease, CGPreflightScreenCaptureAccess};
 use super::super::{main_async, on_main, screens, start_alone};
-use super::{Native, layer_rect, presented};
+use super::stage::CgColor;
+use super::{Native, presented};
 use crate::anim::demo::{self, ACCENT, BAR_H, BEZEL, LINE, MUTED, PANEL, Scene, Stage, TEXT, TEXT_LINES, WALL};
 use crate::anim::{Backend, Path, Thumb};
 use crate::layout::Rect;
@@ -60,7 +61,7 @@ pub fn run(args: &[String]) {
     let (x, y) = (primary.work.x + (primary.work.w - cw) / 2, primary.work.y + (primary.work.h - ch) / 2);
     println!("canvas {x} {y} {cw} {ch}");
     if !unsafe { CGPreflightScreenCaptureAccess() } {
-        eprintln!("no Screen Recording permission: there are no snapshots to animate, so windows move at once (issue #46)");
+        eprintln!("no Screen Recording permission: there are no pictures to animate, so windows move at once (issue #46)");
     }
     let canvas = Rect::new(x, y, cw, ch);
     let monitors = scene.monitors();
@@ -127,10 +128,9 @@ struct Look {
 
 /// A demo window as the demo thread knows it.
 struct Spot {
-    /// Where it goes when it's neither hidden nor faded.
+    /// Where it goes when it's not hidden.
     home: Rect,
     hidden: bool,
-    faded: bool,
     look: Look,
     /// Where it is (the last frame sent to the main thread).
     at: Rect,
@@ -138,7 +138,7 @@ struct Spot {
 
 impl Spot {
     fn wanted(&self) -> Rect {
-        if self.hidden || self.faded { Rect::new(PARK.0, PARK.1, self.home.w, self.home.h) } else { self.home }
+        if self.hidden { Rect::new(PARK.0, PARK.1, self.home.w, self.home.h) } else { self.home }
     }
 }
 
@@ -188,7 +188,7 @@ impl Stage for MacStage {
             MAIN_WAIT,
         )
         .unwrap_or(0);
-        self.spots.borrow_mut().insert(h, Spot { home: r, hidden: !visible, faded: false, look, at });
+        self.spots.borrow_mut().insert(h, Spot { home: r, hidden: !visible, look, at });
         h
     }
 
@@ -252,7 +252,7 @@ impl Stage for MacStage {
 struct DemoBackend {
     native: Native,
     spots: Spots,
-    /// Report how long each snapshot takes (tracing).
+    /// Report how long each cover takes (tracing).
     timed: bool,
 }
 
@@ -266,22 +266,39 @@ impl DemoBackend {
 
 impl Backend for DemoBackend {
     fn fade(&mut self, h: WindowId) -> Option<Faded> {
-        let home = self.spots.borrow().get(&h).map(|s| s.home)?;
-        self.set(h, |s| s.faded = true);
-        Some(Faded { at: Some(home) })
+        self.native.fade(h)
     }
 
-    fn unfade(&mut self, h: WindowId, _: Faded) {
-        self.set(h, |s| s.faded = false);
+    fn unfade(&mut self, h: WindowId, f: Faded) {
+        self.native.unfade(h, f);
     }
 
     fn preview(&mut self, h: WindowId) -> Option<Thumb> {
+        self.native.preview(h)
+    }
+
+    fn covers(&self) -> bool {
+        self.native.covers()
+    }
+
+    fn prepare(&mut self, ends: &[(Thumb, Rect)]) {
         let t0 = Instant::now();
-        let t = self.native.preview(h);
-        if self.timed {
-            eprintln!("snapshot of {h}: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        self.native.prepare(ends);
+        if self.timed && !ends.is_empty() {
+            eprintln!("cover: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
         }
-        t
+    }
+
+    fn commit(&mut self) {
+        self.native.commit();
+    }
+
+    fn retire(&mut self, t: Thumb) {
+        self.native.retire(t);
+    }
+
+    fn raise(&mut self, t: Thumb) -> bool {
+        self.native.raise(t)
     }
 
     fn show(&mut self, t: Thumb, at: Rect, clip: Option<Rect>) {
@@ -301,11 +318,9 @@ impl Backend for DemoBackend {
     }
 
     fn place(&mut self, h: WindowId, r: Rect) {
-        // As `win::place` does to a parked window: it lands on screen, under the overlay.
-        self.set(h, |s| {
-            s.home = r;
-            s.faded = false;
-        });
+        // Under the cover, as `mover` does to other apps' windows.
+        self.set(h, |s| s.home = r);
+        self.native.redrawn(h, r);
     }
 
     fn arrived(&self, h: WindowId, r: Rect) -> bool {
@@ -366,18 +381,6 @@ fn new_window(mtm: MainThreadMarker, r: Rect) -> Retained<NSWindow> {
     window
 }
 
-/// A CGColorRef, encoded as Core Animation's setters declare it.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-struct CgColor(*const c_void);
-
-unsafe impl Encode for CgColor {
-    const ENCODING: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
-}
-unsafe impl RefEncode for CgColor {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
-}
-
 /// Runs `f` with sRGB hex `hex` as a CGColor (the layer keeps its own reference).
 fn with_color(hex: u32, f: impl FnOnce(CgColor)) {
     let c = |shift: u32| ((hex >> shift) & 0xff) as f64 / 255.0;
@@ -413,7 +416,9 @@ struct Paint<'a> {
 
 impl Paint<'_> {
     fn frame(&self, r: Rect) -> NSRect {
-        layer_rect(r, Rect::new(0, 0, self.size.0, self.size.1), self.s)
+        // Layers count from the bottom-left, in points.
+        let p = |v: i32| v as f64 / self.s;
+        NSRect::new(NSPoint::new(p(r.x), p(self.size.1 - r.bottom())), NSSize::new(p(r.w), p(r.h)))
     }
 
     /// Adds a rounded rect.

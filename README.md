@@ -201,10 +201,11 @@ To build the disk image yourself, run `installer/macos/build.sh`. Or skip the ap
 - **File search** in the launcher asks Spotlight. If Spotlight indexing is off for the startup
   disk (`mdutil -s /`), lattice walks your user folder itself instead, at background priority.
 - **Animations** are for windows changing tiles; workspaces always switch at once. They need
-  the Screen Recording permission as well (they glide snapshots of the windows). Without it,
-  windows move instantly. Core Animation plays each glide, at the
-  display's refresh rate. While a window glides, the real one waits out of sight in a corner,
-  and a window that redraws mid-glide shows its new content only when it lands.
+  the Screen Recording permission as well. Without it, or with **Reduce motion** on in System
+  Settings, windows move instantly. While windows glide, a picture of the screen covers them and
+  the real ones move to their new places underneath, once. Each glides as a picture that fades
+  over to what its app draws there, so text is never stretched. Core Animation plays it, at the
+  display's refresh rate.
 - **Not there yet**: command mode's system commands. Only windows
   on the current Space are managed, and keys are matched by their position on a US keyboard.
 
@@ -442,22 +443,26 @@ and `glow_opacity`.
 Set **Animations** to fancy or fast in the settings window (or `enabled = true` under
 `[animations]`) and windows glide instead of jumping: when you move or swap them, go
 fullscreen and back, and when the others close up around a window you minimize (or make room
-when it comes back).
+when it comes back). Resizing them glides too, and a resize key held down is one steady motion.
 On Windows, switching workspaces slides the old one off the top of every screen and the new one
 up from below; going to a lower workspace runs the other way. (On macOS they switch at once.)
 Two styles:
 
 - `style = "fancy"`: about a third of a second, settling with a slight overshoot, and
-  workspaces cascade in one window after another.
+  workspaces cascade in one window after another. (On macOS a little longer, with a softer
+  start and no overshoot.)
 - `style = "fast"`: about half that, with a plain ease-out.
 
 Changes apply as soon as you save: no restart. On Windows the compositor does the animating,
 so every animation runs at your display's refresh rate however heavy the app: while a window
 animates, lattice makes it transparent (it keeps drawing) and Windows' own live preview of it
-glides across the screen. (macOS glides snapshots instead: see [macOS](#macos-preview).) A window changing tiles is moved once, near the end, never step by step.
+glides across the screen. (macOS covers the windows and glides pictures of them:
+see [macOS](#macos-preview).) A window changing tiles is moved once, never step by step.
 A window lattice can't animate this way (one running as administrator, say) just moves at
 once. Lattice opens no GPU device for any of this, and the previews show the surfaces apps
-already have; while nothing moves nothing exists, and with animations off nothing runs.
+already have; while nothing moves nothing exists, and with animations off nothing runs. On
+macOS, windows that change tiles together with animations off are moved so that they get there
+together: slow apps first.
 `lattice --animation-preview swap` (or `move`, `workspace`, `fullscreen`, `minimize`; add
 `fast` for that style) plays one over demo windows without touching your desktop.
 

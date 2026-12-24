@@ -6,6 +6,7 @@ use rune_kit::{Placement, Select};
 use super::super::{ANIMATIONS, NEW_WINDOW, S, open_config_file, pct, px};
 use crate::layout::LayoutKind;
 use crate::mac::{Look, form};
+use crate::platform::process;
 
 const LAYOUTS: [(LayoutKind, &str, &str); 3] = [
     (LayoutKind::Dwindle, "Dwindle", "Halves what\u{2019}s left"),
@@ -33,6 +34,20 @@ pub(super) fn pane(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
     let open = s.mac.open.contains("general");
     let more = form::more(l, "general", "More options", "New windows, focus, animation, updates", open, |s: &mut S| s.mac.flip("general"), || more(s, l, overlays));
     vec![cards, basics, more]
+}
+
+/// What the motion setting says under its name: what it does, or why it doesn't.
+fn motion_note(on: bool) -> &'static str {
+    // A picture of the window (`--snap`) is the same on every Mac.
+    if rune::is_headless() || !on {
+        "When windows move or change size. Needs Screen Recording."
+    } else if process::reduce_motion() {
+        "Off while Reduce motion is on in System Settings."
+    } else if !process::may_picture_windows() {
+        "Allow lattice under Screen Recording in System Settings, then restart it."
+    } else {
+        "When windows move or change size."
+    }
 }
 
 fn more(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
@@ -68,14 +83,17 @@ fn more(s: &S, l: &Look, overlays: &mut Vec<El>) -> Vec<El> {
         form::choice(
             l,
             "anim",
-            "Glide windows to a new place",
-            Some("Needs Screen Recording. Workspaces always switch at once."),
+            "Window motion",
+            Some(motion_note(s.anim_enabled)),
             &["Off", "Smooth", "Fast"],
             current,
             |s: &mut S, i| {
                 s.anim_enabled = i > 0;
                 if i > 0 {
                     s.anim_style = i - 1;
+                    if !rune::is_headless() && !process::may_picture_windows() {
+                        process::ask_to_picture_windows();
+                    }
                 }
             },
         ),

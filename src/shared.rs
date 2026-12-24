@@ -115,6 +115,7 @@ pub fn mark_hidden(hwnd: WindowId, hidden: bool) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // only Windows makes windows transparent
 pub fn mark_faded(hwnd: WindowId, faded: Option<win::Faded>) {
     let mut g = FADED.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(HashMap::new);

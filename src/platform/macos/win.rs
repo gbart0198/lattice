@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
+use super::anim::mover;
 use super::apps;
 use super::ax::{self, Element};
 use super::cf::Cf;
@@ -118,6 +119,7 @@ pub(super) fn forget_app(pid: i32) -> Vec<WindowId> {
         lock(&REVEALS).remove(id);
     }
     lock(&ENHANCED_STATE).remove(&pid);
+    lock(&ANSWERS).remove(&pid);
     ids
 }
 
@@ -146,7 +148,7 @@ pub(super) fn on_screen() -> Vec<(WindowId, i32, Option<Rect>)> {
 }
 
 /// A window-list entry's frame (pixels).
-fn bounds(w: &Cf) -> Option<Rect> {
+pub(super) fn bounds(w: &Cf) -> Option<Rect> {
     let dict = w.get(unsafe { kCGWindowBounds })?;
     let mut r = CGRect::default();
     unsafe { CGRectMakeWithDictionaryRepresentation(dict.ptr(), &mut r) }.then(|| screens::rect_of(r.origin.x, r.origin.y, r.size.width, r.size.height))
@@ -228,10 +230,6 @@ pub fn is_visible(id: WindowId) -> bool {
         return false;
     }
     let Some((el, pid)) = entry(id) else { return false };
-    // Out of sight only for an animation: still on screen as far as lattice is concerned.
-    if faded_at(id).is_some() {
-        return true;
-    }
     if app_hidden(pid) {
         return false;
     }
@@ -335,11 +333,7 @@ pub fn frame_rect(id: WindowId) -> Option<Rect> {
     if let Some(p) = lock(&HIDDEN).get(&id) {
         return Some(p.home);
     }
-    let now = frame_of(&el(id)?)?;
-    match faded_at(id) {
-        Some(r) if mostly_off_screen(now, &screens::cached()) => Some(r),
-        _ => Some(now),
-    }
+    frame_of(&el(id)?)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -423,14 +417,24 @@ pub(super) fn restore_all_enhanced() {
     restore_enhanced(Instant::now(), true);
 }
 
-/// Moves and sizes a window. Size, position, size: the first size can be clamped by the
-/// monitor it's leaving, the last one sticks on the monitor it lands on.
+/// Moves and sizes a window, with as few steps as that takes: each one shows. The size goes
+/// first, as its app lays itself out before it answers; the move after it takes no time, so
+/// both show together. The size is said again if it didn't take (the monitor the window is
+/// leaving can clamp it).
 fn set_frame(el: &Element, pid: i32, r: Rect) {
     enhanced_off(pid);
-    let size = CGSize { width: points(r.w), height: points(r.h) };
-    el.set_size("AXSize", size);
-    el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
-    el.set_size("AXSize", size);
+    let size = || el.set_size("AXSize", CGSize { width: points(r.w), height: points(r.h) });
+    let now = frame_of(el);
+    let sizes = now.is_none_or(|n| (n.w, n.h) != (r.w, r.h));
+    if sizes {
+        size();
+    }
+    if now.is_none_or(|n| (n.x, n.y) != (r.x, r.y)) {
+        el.set_point("AXPosition", CGPoint { x: points(r.x), y: points(r.y) });
+    }
+    if sizes && frame_of(el).is_none_or(|n| (n.w, n.h) != (r.w, r.h)) {
+        size();
+    }
 }
 
 /// Moves a window without resizing it.
@@ -441,6 +445,65 @@ fn set_position(el: &Element, pid: i32, x: i32, y: i32) {
 
 /// Moves a window so its frame lands on `target`, out of the Dock first if it's minimized.
 pub fn place(id: WindowId, target: Rect) {
+    mover::release(id);
+    move_to(id, target);
+}
+
+/// How long each app's windows took to get to their last tiles, where that changed their size:
+/// the app lays itself out first.
+static ANSWERS: LazyLock<Mutex<HashMap<i32, Duration>>> = LazyLock::new(Default::default);
+/// No app is waited for longer than this.
+const ANSWER_MAX: Duration = Duration::from_millis(150);
+
+/// `took` as part of what's expected of `pid`: the last few count, the last one most.
+fn note_answer(pid: i32, took: Duration) {
+    let mut answers = lock(&ANSWERS);
+    let known = answers.entry(pid).or_insert(took);
+    *known = (*known + took) / 2;
+}
+
+/// How long after the first each window starts to move, for all of them to be there together:
+/// the slowest at once, a quick one just before it's due.
+fn head_starts(expected: &[Duration]) -> Vec<Duration> {
+    let slowest = expected.iter().copied().max().unwrap_or_default().min(ANSWER_MAX);
+    expected.iter().map(|e| slowest.saturating_sub(*e)).collect()
+}
+
+/// `place` for several windows, to be there all at the same time. Apps answer a resize once
+/// they've laid themselves out, some in a millisecond, some in fifty; told one after the other,
+/// or all at once, they'd change the layout a window at a time. `placed` runs once the last one
+/// in the list is there, without waiting for the others.
+pub fn place_all(windows: &[(WindowId, Rect)], placed: impl FnOnce()) {
+    let expected: Vec<Option<Duration>> = {
+        // A window that keeps its size is just moved, which takes no time.
+        let answer = |&(id, r): &(WindowId, Rect)| match frame_rect(id) {
+            Some(now) if (now.w, now.h) == (r.w, r.h) => None,
+            _ => Some(lock(&ANSWERS).get(&(pid(id) as i32)).copied().unwrap_or_default()),
+        };
+        windows.iter().map(answer).collect()
+    };
+    let waits = head_starts(&expected.iter().map(|e| e.unwrap_or_default()).collect::<Vec<_>>());
+    let go = |id, r, i: usize| {
+        std::thread::sleep(waits[i]);
+        let asked = Instant::now();
+        place(id, r);
+        if expected[i].is_some() {
+            note_answer(pid(id) as i32, asked.elapsed());
+        }
+    };
+    let Some((&(last, to), others)) = windows.split_last() else { return };
+    std::thread::scope(|s| {
+        let go = &go;
+        for (i, &(id, r)) in others.iter().enumerate() {
+            s.spawn(move || go(id, r, i));
+        }
+        go(last, to, others.len());
+        placed();
+    });
+}
+
+/// `place`, for `anim::mover`.
+pub(super) fn move_to(id: WindowId, target: Rect) {
     if let Some(p) = lock(&HIDDEN).get_mut(&id) {
         p.home = target;
         return;
@@ -468,9 +531,8 @@ fn onto_screen(r: Rect) -> Rect {
     Rect::new(r.x.clamp(w.x, (w.right() - r.w).max(w.x)), r.y.clamp(w.y, (w.bottom() - r.h).max(w.y)), r.w, r.h)
 }
 
-/// A window put out of sight for an animation, and where it was. macOS has no way to make
-/// another app's window transparent, so "fading" moves it into its hiding spot (as `hide`
-/// does, without hiding it) while a snapshot of it glides on lattice's overlay.
+/// A window an animation put out of sight, and where it was. Nothing does that here any more
+/// (`anim` covers windows where they are); it's what an earlier lattice may have left on file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Faded {
     pub at: Option<Rect>,
@@ -492,49 +554,12 @@ impl Faded {
     }
 }
 
-/// Windows out of sight for an animation: where each one really is.
-static FADED: Mutex<Option<HashMap<WindowId, Rect>>> = Mutex::new(None);
-
-fn faded_at(id: WindowId) -> Option<Rect> {
-    lock(&FADED).as_ref()?.get(&id).copied()
-}
-
-/// Moves a window out of sight for an animation (see `Faded`). A parked window (one coming
-/// back with its workspace) is out of sight already: it stays parked, no longer hidden, and
-/// `unfade` brings it to the frame it was to be shown at, once its snapshot has slid in.
-pub fn fade(id: WindowId) -> Option<Faded> {
-    if let Some(p) = lock(&HIDDEN).remove(&id) {
-        lock(&REVEALS).remove(&id);
-        lock(&FADED).get_or_insert_with(HashMap::new).insert(id, p.home);
-        return Some(Faded { at: Some(p.home) });
-    }
-    if let Some(r) = faded_at(id) {
-        return Some(Faded { at: Some(r) });
-    }
-    let (el, pid) = entry(id)?;
-    let r = frame_of(&el)?;
-    lock(&FADED).get_or_insert_with(HashMap::new).insert(id, r);
-    let s = park_spot(r);
-    set_position(&el, pid, s.x, s.y);
-    Some(Faded { at: Some(r) })
-}
-
-/// Undoes `fade`: puts the window back where it was, unless it was placed somewhere since
-/// (a move lands it on its new tile) or hidden.
+/// Brings back a window an earlier lattice moved out of sight for an animation and left there,
+/// killed halfway (this one covers them instead: see `anim`).
 pub fn unfade(id: WindowId, f: Faded) {
-    let saved = lock(&FADED).as_mut().and_then(|m| m.remove(&id)).or(f.at);
-    if lock(&HIDDEN).contains_key(&id) {
-        return;
-    }
-    let (Some(r), Some((el, pid))) = (saved, entry(id)) else { return };
-    let now = frame_of(&el);
-    if now.is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
-        // A window that came back with its workspace may have a new tile size since it was parked.
-        if now.is_some_and(|now| (now.w, now.h) == (r.w, r.h)) {
-            set_position(&el, pid, r.x, r.y);
-        } else {
-            set_frame(&el, pid, r);
-        }
+    let (Some(r), Some((el, pid))) = (f.at, entry(id)) else { return };
+    if frame_of(&el).is_none_or(|now| mostly_off_screen(now, &screens::cached())) {
+        set_frame(&el, pid, r);
     }
 }
 
@@ -591,16 +616,16 @@ fn tolerance() -> i32 {
 
 /// Moves a window off-screen (see the module comment).
 pub fn hide(id: WindowId) {
+    mover::release(id);
     let Some((el, pid)) = entry(id) else { return };
     if lock(&HIDDEN).contains_key(&id) {
         return;
     }
     lock(&REVEALS).remove(&id);
-    // A window that slid away is already out of sight; it was where `fade` found it. So is one
-    // the last lattice parked, and it said where it goes.
-    let faded = lock(&FADED).as_mut().and_then(|m| m.remove(&id)).or_else(|| lock(&HANDED).remove(&id));
+    // One the last lattice parked is out of sight already, and it said where it goes.
+    let handed = lock(&HANDED).remove(&id);
     let now = server_frame(id).or_else(|| frame_of(&el));
-    let Some(home) = faded.or(now) else { return };
+    let Some(home) = handed.or(now) else { return };
     // Never shown back off-screen: one already out of sight (its app put it there, or it's
     // still sliding) comes back on its monitor.
     let home = onto_screen(home);
@@ -642,8 +667,6 @@ pub fn show(id: WindowId) {
             let now = Instant::now();
             lock(&REVEALS).insert(id, Reveal { target: p.home, since: now, written: now, seen: None });
         }
-        // Out of sight for an animation (sliding in with its workspace): `unfade` brings it back.
-        None if faded_at(id).is_some() => {}
         None => {
             let mons = screens::cached();
             let Some(m) = mons.iter().find(|m| m.primary).or(mons.first()) else { return };
@@ -944,6 +967,15 @@ mod tests {
 
     fn mon(handle: isize, r: Rect) -> MonitorInfo {
         MonitorInfo { handle, rect: r, work: r, primary: handle == 1, scale: 1.0 }
+    }
+
+    #[test]
+    fn quick_apps_start_later_so_that_all_are_there_together() {
+        let ms = Duration::from_millis;
+        assert_eq!(head_starts(&[ms(8), ms(45), ms(20)]), [ms(37), ms(0), ms(25)]);
+        assert_eq!(head_starts(&[ms(0), ms(0)]), [ms(0), ms(0)], "nothing known yet: all at once");
+        assert_eq!(head_starts(&[ms(5), ms(2000)]), [ANSWER_MAX - ms(5), ms(0)], "nobody waits long for a hung app");
+        assert!(head_starts(&[]).is_empty());
     }
 
     #[test]

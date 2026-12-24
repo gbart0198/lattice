@@ -127,6 +127,8 @@ pub struct Wm {
     border_watch: Option<WindowId>,
     /// Something happened that may move the border; `update_border` looks once per batch.
     border_dirty: bool,
+    /// A workspace whose splits changed and isn't laid out yet (`settle_resize`).
+    resized: Option<usize>,
     /// The bar's window (0 until found), and whether it's hidden behind a fullscreen app
     /// (`update_bar`).
     bar: WindowId,
@@ -221,6 +223,7 @@ impl Wm {
             border: crate::border::Border::new(cfg.border.clone()),
             border_watch: None,
             border_dirty: true,
+            resized: None,
             bar: 0,
             bar_hidden: false,
             anim: Animator::new(),
@@ -617,7 +620,7 @@ impl Wm {
 
     /// Glides started from now on wait for `animate` to start them, together: the WM loop
     /// holds them over each batch of events and commands, so the time a batch takes (macOS
-    /// snapshots each window it animates) doesn't eat into the start of its glides.
+    /// takes a picture of each window it animates) doesn't eat into the start of its glides.
     pub fn hold_animations(&mut self) {
         self.anim.hold();
     }
@@ -625,7 +628,13 @@ impl Wm {
     /// Moves animating windows one frame on. The WM loop calls this on every wakeup; the frame
     /// clock wakes it once a frame while anything moves.
     pub fn animate(&mut self) {
-        // The batch is done: what it started starts now, together.
+        self.settle_resize();
+        // The batch is done: what it started starts now, together. Under a cover, the border
+        // goes along with its window.
+        if self.border.is_some() && (self.anim.starting() || self.border_dirty && self.anim.busy()) {
+            let focused = self.focused_window();
+            self.anim.outline(focused);
+        }
         self.anim.release();
         if !self.anim.busy() {
             return;
@@ -663,28 +672,41 @@ impl Wm {
         self.anim.target(hwnd).or_else(|| win::frame_rect(hwnd))
     }
 
-    /// Puts a window at `r`, in one move. With animations on, its preview glides there from
-    /// where it appears to be while the window itself, invisible, waits to be moved when the
-    /// preview lands.
+    /// The style to animate with: the one in the config, or None with animations off there or
+    /// "Reduce motion" on in macOS.
+    fn motion(&self) -> Option<AnimStyle> {
+        self.cfg.animations.active().filter(|_| !platform::process::reduce_motion())
+    }
+
+    /// Puts a window at `r`, in one move (see `tile_move`).
     fn place_tile(&mut self, hwnd: WindowId, r: Rect) {
+        if self.tile_move(hwnd, r) {
+            win::place(hwnd, r);
+        }
+    }
+
+    /// Sends a window to `r`. With animations on, its preview glides there from where it appears
+    /// to be; the window itself moves once, out of sight. True when the caller has to move it
+    /// there itself, at once.
+    fn tile_move(&mut self, hwnd: WindowId, r: Rect) -> bool {
         if self.anim.target(hwnd) == Some(r) {
-            return;
+            return false;
         }
         let cur = self.rect_of_now(hwnd);
         let maximized = win::is_maximized(hwnd);
-        if let (Some(style), Some(c)) = (self.cfg.animations.active(), cur)
+        if let (Some(style), Some(c)) = (self.motion(), cur)
             && c != r
             && !maximized
             && !self.hidden.contains_key(&hwnd)
             && win::is_visible(hwnd)
             && self.anim.glide(hwnd, Glide::moving(c, r, anim::timing(style, Kind::Move)))
         {
-            return;
+            // The focus border sits it out (on macOS its picture goes along: `outline`).
+            self.border_dirty = true;
+            return false;
         }
         self.stop_anim(hwnd);
-        if win::frame_rect(hwnd) != Some(r) || maximized {
-            win::place(hwnd, r);
-        }
+        win::frame_rect(hwnd) != Some(r) || maximized
     }
 
     /// True once a window lattice hid has been hidden long enough that events about it are
@@ -737,9 +759,17 @@ impl Wm {
     /// Lays out one monitor; returns how many windows it tiles.
     fn retile_monitor(&mut self, ws_idx: usize, mon: usize) -> usize {
         let (placements, top, n) = self.layout_monitor(ws_idx, mon);
-        for (hwnd, r) in placements {
-            self.place_tile(hwnd, r);
-        }
+        let mut moves: Vec<(WindowId, Rect)> = placements.into_iter().filter(|&(h, r)| self.tile_move(h, r)).collect();
+        // The focused one last: its border follows as soon as it's there, not after the others.
+        let focused = self.focused_window();
+        moves.sort_by_key(|m| Some(m.0) == focused);
+        let border = moves.last().filter(|m| Some(m.0) == focused).copied();
+        let scale = self.monitors.get(mon).map_or(1.0, |m| m.info.scale);
+        win::place_all(&moves, || {
+            if let (Some((h, r)), Some(b)) = (border, self.border.as_mut()) {
+                b.set(Some((r, scale, win::corner_radius(h))));
+            }
+        });
         if let Some(t) = top {
             win::raise(t);
         }
@@ -784,7 +814,16 @@ impl Wm {
             }
             None => return,
         }
-        self.retile(ws_idx);
+        self.resized = Some(ws_idx);
+    }
+
+    /// Lays out the workspace `resize_dir` changed. Once per batch, before anyone asks where the
+    /// windows are: a resize key held down repeats faster than most apps redraw, and doing each
+    /// step would leave them ever further behind.
+    pub fn settle_resize(&mut self) {
+        if let Some(ws) = self.resized.take() {
+            self.retile(ws);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -797,7 +836,7 @@ impl Wm {
             return;
         }
         self.active = ws;
-        let Some(style) = self.cfg.animations.active().filter(|_| anim::slides_workspaces()) else {
+        let Some(style) = self.motion().filter(|_| anim::slides_workspaces()) else {
             // Hidden windows are told their tile before they're shown (the layout or a gap may
             // have changed while they were away), so each comes back in one move to where it
             // belongs, not to its old spot first.
@@ -865,8 +904,7 @@ impl Wm {
             };
             let clip = Some(self.tiling_area(w.mon));
             // A hidden window is placed first (it only notes where it'll be shown), so the
-            // animator takes it with its new tile: on macOS a parked window stays parked until
-            // its snapshot lands there. One on screen is placed once its preview hides it.
+            // animator takes it with its new tile. One on screen is placed once its preview hides it.
             let moved = win::frame_rect(hwnd) != Some(target);
             if moved && !on_screen {
                 win::place(hwnd, target);
@@ -988,7 +1026,8 @@ impl Wm {
         self.note_focus(hwnd);
         if to == self.active || follow {
             self.show_window(hwnd);
-        } else if let Some(style) = self.cfg.animations.active()
+        } else if let Some(style) = self.motion()
+            && anim::slides_workspaces()
             && from == self.active
         {
             // Off it goes, the way that workspace lies.
@@ -1289,7 +1328,7 @@ impl Wm {
                 self.border = None;
                 self.border = crate::border::Border::new(self.cfg.border.clone());
                 self.build_workspaces();
-                if self.cfg.animations.active().is_none() {
+                if self.motion().is_none() {
                     // Turned off: land whatever is mid-flight right away.
                     self.finish_animations();
                 }

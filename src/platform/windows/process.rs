@@ -90,6 +90,11 @@ pub fn bring_to_front(title: &str) {
     }
 }
 
+/// Whether the system asks apps to keep still. Only macOS's setting is followed so far.
+pub fn reduce_motion() -> bool {
+    false
+}
+
 /// We just handled the user's key press, so we may hand the foreground on: lets a window we
 /// start (or one it activates) come to the front instead of flashing.
 pub fn allow_set_foreground() {
@@ -140,3 +145,10 @@ pub fn control_permission() -> &'static str {
 }
 
 pub fn ask_to_control_windows(_again: bool) {}
+
+/// Nothing to ask for here.
+pub fn may_picture_windows() -> bool {
+    true
+}
+
+pub fn ask_to_picture_windows() {}

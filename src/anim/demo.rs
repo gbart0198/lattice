@@ -192,6 +192,13 @@ impl<S: Stage, B: Backend> Demo<S, B> {
         let old = self.active;
         self.active = ws;
         self.stage.bar(self.workspaces, ws);
+        if !super::slides_workspaces() {
+            for i in 0..self.wins.len() {
+                let on = self.wins[i].ws == ws;
+                self.stage.show(self.wins[i].h, on);
+            }
+            return;
+        }
         let down = if ws > old { 1 } else { -1 };
         let slide = timing(self.style, Kind::Slide);
         let tiles = self.layout(ws);

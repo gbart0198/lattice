@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::{Mutex, MutexGuard};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -13,10 +14,12 @@ use objc2_app_kit::NSWindow;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::ffi::*;
-use super::{main_async, overlay, screens};
+use super::anim::{picture::Picture, stage};
+use super::{corners, main_async, overlay, screens};
 use crate::border::{Geometry, fill, frame_rgb, strip_rects};
 use crate::config;
 use crate::layout::Rect;
+use crate::platform::WindowId;
 
 /// NSFloatingWindowLevel: above every app's normal windows, under menus and the bar.
 const LEVEL: isize = 3;
@@ -38,6 +41,7 @@ struct Strip {
 
 impl Border {
     pub fn new(cfg: config::Border) -> Option<Self> {
+        *lock_look() = cfg.enabled.then(|| cfg.clone());
         if !cfg.enabled {
             return None;
         }
@@ -83,6 +87,7 @@ impl Border {
 
 impl Drop for Border {
     fn drop(&mut self) {
+        *lock_look() = None;
         main_async(|_| {
             if let Some(o) = WINDOW.with(|w| w.borrow_mut().take()) {
                 o.window.orderOut(None);
@@ -99,6 +104,46 @@ struct Overlay {
 
 thread_local! {
     static WINDOW: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+}
+
+/// The border as it is set up now, for `ring`; None while there is none.
+static LOOK: Mutex<Option<config::Border>> = Mutex::new(None);
+
+fn lock_look() -> MutexGuard<'static, Option<config::Border>> {
+    LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The border in one piece, as small as its corners allow: drawn out from its middle it frames
+/// a window of any size. The animation carries it along on its cover.
+pub(super) struct Ring {
+    pub picture: Picture,
+    /// How far it reaches past the window (points), and its own side.
+    pub margin: f64,
+    pub size: f64,
+}
+
+/// The border for window `h`; None with the border turned off.
+pub(super) fn ring(h: WindowId) -> Option<Ring> {
+    let cfg = lock_look().clone()?;
+    let s = screens::scale();
+    let g = Geometry::new(&cfg, s as f32, Some(corners::radius(h)));
+    // An even number of points, so the middle falls between two alike pixels.
+    let side = ((2 * g.thick) as f64 / s / 2.0).ceil() * 2.0 + 4.0;
+    let n = (side * s) as i32;
+    let rect = Rect::new(0, 0, n, n);
+    let mut px = vec![0u8; (n * n * 4) as usize];
+    fill(&mut px, frame_rgb(&cfg), &g, (n, n), rect);
+    Some(Ring { picture: Picture::new(image(&Strip { rect, px })?)?, margin: g.margin as f64 / s, size: side })
+}
+
+/// The animation's cover came up: the border goes if a window is taking it along, or stays,
+/// above the cover.
+pub(super) fn over_cover(taken: bool) {
+    WINDOW.with(|w| {
+        if let Some(o) = w.borrow().as_ref().filter(|o| o.window.isVisible()) {
+            if taken { o.window.orderOut(None) } else { o.window.orderFrontRegardless() }
+        }
+    });
 }
 
 fn create(mtm: MainThreadMarker) -> Overlay {
@@ -139,6 +184,7 @@ fn show(mtm: MainThreadMarker, frame: NSRect, outer_h: i32, s: f64, strips: Opti
         }
         o.window.orderFrontRegardless();
     });
+    stage::drop_outline();
 }
 
 fn paint(layer: &AnyObject, strip: &Strip, outer_h: i32, s: f64) {

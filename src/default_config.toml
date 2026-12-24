@@ -164,13 +164,14 @@ glow_opacity = 0.55
 # =============================================================================================
 # Animations
 # =============================================================================================
-# Off by default. When on, windows glide instead of jumping: moving and swapping them, going
-# fullscreen and back, the others closing up around a window you minimize, and workspace
-# switches (the old one slides out, the new one slides in; on macOS they switch at once,
-# whatever this says). Applies on reload, no restart.
+# Off by default. When on, windows glide instead of jumping: moving, swapping and resizing them,
+# going fullscreen and back, the others closing up around a window you minimize, and workspace
+# switches (the old one slides out, the new one slides in; on macOS they switch at once, whatever
+# this says). Applies on reload, no restart.
 # How: on Windows the compositor glides live previews of the windows, and each real window
-# moves once, so heavy apps animate as smoothly as light ones. On macOS it glides snapshots,
-# which needs the Screen Recording permission; without it, windows move instantly.
+# moves once, so heavy apps animate as smoothly as light ones. On macOS pictures of them glide
+# over the real windows, which needs the Screen Recording permission; without it, or with "Reduce
+# motion" on in System Settings, windows move instantly.
 # Preview with `lattice --animation-preview swap` (or move, workspace, fullscreen, minimize;
 # add `fast` for that style).
 [animations]
