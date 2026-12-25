@@ -22,9 +22,13 @@
 //! on its compositor from one description of it (`Backend::glide`; macOS hands Core Animation a
 //! keyframe animation): the animator still ticks, for its bookkeeping, but moves no previews.
 //!
+//! A back end can also cover what's behind the previews (`Backend::covers`; macOS, where a window
+//! can't be made transparent): then the windows move to their new tiles under the cover as the
+//! glide starts, and the previews take on what the apps draw there on the way.
+//!
 //! Glides started together start together: their clocks start when the batch they were made in
 //! ends (`hold`, `release`), after every preview has been made, so slow previews (macOS
-//! snapshots take milliseconds each) never eat into the start of a glide.
+//! pictures take milliseconds each) never eat into the start of a glide.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +40,9 @@ use crate::layout::Rect;
 use crate::platform::{self, WindowId, win::Faded};
 
 pub mod demo;
+
+/// Whether a workspace switch slides on this OS when animations are on.
+pub use crate::platform::anim::slides_workspaces;
 
 /// What a window is doing, which picks its timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +139,10 @@ pub struct Timing {
 pub fn timing(style: AnimStyle, kind: Kind) -> Timing {
     let ms = Duration::from_millis;
     match (style, kind) {
+        // macOS moves things with a softer start than Hyprland's curves, which are most of the way
+        // there within two frames and read as a jump on a window that only changes size.
+        (AnimStyle::Fancy, Kind::Move) if cfg!(target_os = "macos") => Timing { dur: ms(400), curve: Bezier::new(0.32, 0.72, 0.0, 1.0), stagger: ms(0) },
+        (AnimStyle::Fast, Kind::Move) if cfg!(target_os = "macos") => Timing { dur: ms(200), curve: Bezier::new(0.32, 0.72, 0.0, 1.0), stagger: ms(0) },
         // Fancy: long enough to follow, settling with a slight overshoot (Hyprland's default
         // curve), and workspaces that cascade in on a long exponential ease-out.
         (AnimStyle::Fancy, Kind::Move) => Timing { dur: ms(340), curve: Bezier::new(0.05, 0.9, 0.1, 1.05), stagger: ms(0) },
@@ -176,6 +187,58 @@ pub struct Path {
     pub start: Instant,
     pub dur: Duration,
     pub curve: Bezier,
+    /// Extra speed at the start (pixels a second, for x, y, w and h), gone by `KICK` of the way:
+    /// what a preview turned around mid-glide was doing, so its motion bends instead of breaking.
+    pub kick: [f32; 4],
+}
+
+/// How much of a glide the speed carried into it lasts. Longer, and a key held down until the
+/// windows are up to speed would take them past where they stop.
+const KICK: f32 = 0.4;
+
+impl Path {
+    /// Where it is (x, y, w, h, between pixels) at `x` of its time, 0 to 1.
+    pub fn frame(&self, x: f32) -> [f32; 4] {
+        let k = self.curve.at(x);
+        let left = (1.0 - x / KICK).clamp(0.0, 1.0);
+        let push = x * self.dur.as_secs_f32() * left * left * left;
+        let (a, b) = (self.from, self.to);
+        let ends = [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)];
+        std::array::from_fn(|i| ends[i].0 as f32 + (ends[i].1 - ends[i].0) as f32 * k + self.kick[i] * push)
+    }
+
+    /// How far through its time it is at `now`, 0 to 1.
+    fn progress(&self, now: Instant) -> f32 {
+        let Some(elapsed) = now.checked_duration_since(self.start) else { return 0.0 };
+        if self.dur.is_zero() {
+            return 1.0;
+        }
+        (elapsed.as_secs_f32() / self.dur.as_secs_f32()).min(1.0)
+    }
+
+    /// The rect at `now`, to the pixel; never smaller than 1x1.
+    fn rect(&self, now: Instant) -> Rect {
+        let [x, y, w, h] = self.frame(self.progress(now)).map(|v| v.round() as i32);
+        Rect::new(x, y, w.max(1), h.max(1))
+    }
+
+    /// How fast it's going at `x` of its time, in pixels a second.
+    fn speed(&self, x: f32) -> [f32; 4] {
+        const STEP: f32 = 1.0 / 256.0;
+        if x >= 1.0 - STEP || self.dur.is_zero() {
+            return [0.0; 4];
+        }
+        let (a, b) = (self.frame(x), self.frame(x + STEP));
+        std::array::from_fn(|i| (b[i] - a[i]) / (STEP * self.dur.as_secs_f32()))
+    }
+
+    /// This path taken up at its start by something that was moving along `before`: from where
+    /// that is, at the speed it has.
+    fn carrying_on(self, before: &Path) -> Path {
+        let fresh = Path { from: before.rect(self.start), kick: [0.0; 4], ..self };
+        let (had, has) = (before.speed(before.progress(self.start)), fresh.speed(0.0));
+        Path { kick: std::array::from_fn(|i| had[i] - has[i]), ..fresh }
+    }
 }
 
 /// What the animator needs from the OS (the real one is `platform::anim::Native`; tests record
@@ -205,6 +268,33 @@ pub trait Backend {
     /// outside `clip`; the preview stays at `path.to` once it ends. Only called when
     /// `drives_glides`.
     fn glide(&mut self, _t: Thumb, _path: Path, _clip: Option<Rect>) {}
+    /// Whether the back end covers what's behind the previews. Then a window changing tiles moves
+    /// as its glide starts, unseen, not as it ends; `fade` doesn't have to do anything.
+    fn covers(&self) -> bool {
+        false
+    }
+    /// The previews asked for since the last time are all there are for now: put them up, where
+    /// their glides start. Called before each batch of glides, with where each will end.
+    fn prepare(&mut self, _ends: &[(Thumb, Rect)]) {}
+    /// The batch of glides is complete: they go off together.
+    fn commit(&mut self) {}
+    /// `t`'s window is where it was going, and shows. A back end that covers keeps the preview up
+    /// until `idle`: behind it is the cover.
+    fn retire(&mut self, t: Thumb) {
+        self.drop_preview(t);
+    }
+    /// Puts preview `t` above the others. False when that takes a new preview.
+    fn raise(&mut self, _t: Thumb) -> bool {
+        false
+    }
+    /// Window `h` is gone from the screen: so is any preview of it that was retired.
+    fn forget(&mut self, _h: WindowId) {}
+    /// The windows around the ones that move aren't what they were.
+    fn look_again(&mut self) {}
+    /// lattice is quitting: every window placed has to be there before it does.
+    fn finish(&mut self) {}
+    /// The preview that carries the focus border along, if any.
+    fn outline(&mut self, _t: Option<Thumb>) {}
     /// How long a window just shown waits before its preview slides in (see `WARMUP`).
     fn warmup(&self) -> Duration {
         WARMUP
@@ -247,15 +337,6 @@ impl Glide {
     }
 }
 
-fn lerp(a: i32, b: i32, k: f32) -> i32 {
-    (a as f32 + (b - a) as f32 * k).round() as i32
-}
-
-/// The rect `k` of the way from `a` to `b` (k may overshoot); never smaller than 1x1.
-pub fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
-    Rect::new(lerp(a.x, b.x, k), lerp(a.y, b.y, k), lerp(a.w, b.w, k).max(1), lerp(a.h, b.h, k).max(1))
-}
-
 /// For a preview of a `src`-sized source drawn at `dest`: the part of `dest` inside `clip`, and
 /// the matching part of the source. None when nothing of it is inside.
 #[cfg_attr(not(windows), allow(dead_code))] // only the Windows back end uses it
@@ -280,6 +361,9 @@ struct Anim {
     delay: Duration,
     dur: Duration,
     curve: Bezier,
+    kick: [f32; 4],
+    /// The glide it was on when it was given this one, until this one starts.
+    before: Option<Path>,
     /// Where the preview was last drawn, for retargeting.
     shown: Rect,
     after: After,
@@ -305,16 +389,12 @@ enum Stage {
 
 impl Anim {
     fn path(&self) -> Path {
-        Path { from: self.from, to: self.to, start: self.start, dur: self.dur, curve: self.curve }
+        Path { from: self.from, to: self.to, start: self.start, dur: self.dur, curve: self.curve, kick: self.kick }
     }
 
     /// How far through the glide it is at `now`, 0 to 1.
     fn progress(&self, now: Instant) -> f32 {
-        let Some(elapsed) = now.checked_duration_since(self.start) else { return 0.0 };
-        if self.dur.is_zero() {
-            return 1.0;
-        }
-        (elapsed.as_secs_f32() / self.dur.as_secs_f32()).min(1.0)
+        self.path().progress(now)
     }
 
     /// The rect at `now`, and whether the animation is over.
@@ -323,8 +403,7 @@ impl Anim {
         if elapsed >= self.dur || self.dur.is_zero() {
             return (self.to, true);
         }
-        let k = self.curve.at(elapsed.as_secs_f32() / self.dur.as_secs_f32());
-        (lerp_rect(self.from, self.to, k), false)
+        (self.path().rect(now), false)
     }
 }
 
@@ -369,10 +448,7 @@ impl<B: Backend> Animator<B> {
     /// Starts every glide made since `hold`, together (each after its own delay).
     pub fn release(&mut self) {
         let Some(held) = self.held.take() else { return };
-        let now = Instant::now();
-        for h in held {
-            self.start(h, now);
-        }
+        self.start_all(&held);
     }
 
     /// Starts `h`'s glide's clock (after its delay), or leaves it to `release` while held.
@@ -380,8 +456,18 @@ impl<B: Backend> Animator<B> {
         match &mut self.held {
             Some(held) if !held.contains(&h) => held.push(h),
             Some(_) => {}
-            None => self.start(h, Instant::now()),
+            None => self.start_all(&[h]),
         }
+    }
+
+    fn start_all(&mut self, held: &[WindowId]) {
+        let ends: Vec<(Thumb, Rect)> = held.iter().filter_map(|h| self.anims.get(h)).map(|a| (a.thumb, a.to)).collect();
+        self.backend.prepare(&ends);
+        let now = Instant::now();
+        for h in held {
+            self.start(*h, now);
+        }
+        self.backend.commit();
     }
 
     fn start(&mut self, h: WindowId, now: Instant) {
@@ -390,9 +476,31 @@ impl<B: Backend> Animator<B> {
             return;
         }
         a.start = now + a.delay;
+        if let Some(before) = a.before.take() {
+            let path = a.path().carrying_on(&before);
+            (a.from, a.kick, a.shown) = (path.from, path.kick, path.from);
+        }
         if self.backend.drives_glides() {
             self.backend.glide(a.thumb, a.path(), a.clip);
         }
+        if a.moves && self.backend.covers() {
+            // Its one move, under the cover, with the whole glide for its app to redraw in.
+            self.backend.place(h, a.to);
+            a.moves = false;
+            a.placed = true;
+        }
+    }
+
+    /// Whether the held batch has glides to start.
+    pub fn starting(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| !held.is_empty())
+    }
+
+    /// Which window's preview carries the focus border along (none if it isn't animating).
+    pub fn outline(&mut self, h: Option<WindowId>) {
+        // One that has landed has its own border back.
+        let t = h.and_then(|h| self.anims.get(&h)).filter(|a| a.stage != Stage::Landing).map(|a| a.thumb);
+        self.backend.outline(t);
     }
 
     /// How long a window coming back with its workspace waits before its preview slides in:
@@ -406,8 +514,23 @@ impl<B: Backend> Animator<B> {
         !self.anims.is_empty() || !self.unfading.is_empty()
     }
 
+    /// Whether `h` is out of sight behind its preview. Under a cover, not once it has landed: its
+    /// focus border takes over from the one that came along.
     pub fn is_animating(&self, h: WindowId) -> bool {
-        self.anims.contains_key(&h)
+        let covers = self.backend.covers();
+        self.anims.get(&h).is_some_and(|a| !covers || a.stage != Stage::Landing)
+    }
+
+    /// Forgets `h`, which is closed or hidden: its preview may be up still, though it landed.
+    pub fn forget(&mut self, h: WindowId) {
+        self.backend.forget(h);
+    }
+
+    /// A window came, went, or came forward: what the back end covers is out of date.
+    pub fn look_again(&mut self) {
+        if self.busy() {
+            self.backend.look_again();
+        }
     }
 
     /// Where an animating window is headed.
@@ -434,7 +557,10 @@ impl<B: Backend> Animator<B> {
             // Settling, it's been moved to its old target: a moving glide moves it again.
             // Where it is: the compositor's glide doesn't wait for a tick to have moved on.
             let now = Instant::now();
+            // `start` picks it up from there, at the speed it has by then.
+            a.before = drives.then(|| a.before.unwrap_or(a.path()));
             a.from = if drives { a.at(now).0 } else { a.shown };
+            a.kick = [0.0; 4];
             a.shown = a.from;
             a.to = g.to;
             a.start = now + g.delay;
@@ -473,6 +599,8 @@ impl<B: Backend> Animator<B> {
             delay: g.delay,
             dur: g.timing.dur,
             curve: g.timing.curve,
+            kick: [0.0; 4],
+            before: None,
             shown: g.from,
             after: g.after,
             clip: g.clip,
@@ -492,6 +620,9 @@ impl<B: Backend> Animator<B> {
     /// swaps with). Previews stack in the order they were made, so it gets a new one.
     pub fn raise(&mut self, h: WindowId) {
         let Some(a) = self.anims.get(&h) else { return };
+        if self.backend.raise(a.thumb) {
+            return;
+        }
         let (old, shown, clip, path, gliding) = (a.thumb, a.shown, a.clip, a.path(), a.stage == Stage::Gliding);
         let Some(t) = self.backend.preview(h) else { return };
         self.backend.show(t, shown, clip);
@@ -615,7 +746,7 @@ impl<B: Backend> Animator<B> {
         }
         for h in gone {
             if let Some(a) = self.anims.remove(&h) {
-                self.backend.drop_preview(a.thumb);
+                self.backend.retire(a.thumb);
             }
         }
         // Windows that slid away: opaque again once they're hidden (or after a grace period).
@@ -653,12 +784,14 @@ impl<B: Backend> Animator<B> {
         done
     }
 
-    /// Makes every window still waiting to be hidden opaque now.
+    /// Makes every window still waiting to be hidden opaque now, and has every one that was
+    /// moved be there: lattice is about to quit.
     pub fn flush(&mut self) {
         for (h, f, _) in std::mem::take(&mut self.unfading) {
             self.backend.unfade(h, f);
         }
         self.settle();
+        self.backend.finish();
     }
 
     /// Closes the overlay and stops the clock once nothing is left to do.
@@ -732,7 +865,8 @@ mod tests {
     fn fancy_moves_overshoot_a_little_and_fast_never_does() {
         let peak = |c: Bezier| (0..=200).map(|i| c.at(i as f32 / 200.0)).fold(0.0f32, f32::max);
         let fancy = peak(timing(AnimStyle::Fancy, Kind::Move).curve);
-        assert!(fancy > 1.005 && fancy < 1.06, "fancy peak {fancy}");
+        // macOS settles without one.
+        assert!(if cfg!(target_os = "macos") { fancy <= 1.0 + 1e-4 } else { fancy > 1.005 && fancy < 1.06 }, "fancy peak {fancy}");
         assert!(peak(timing(AnimStyle::Fast, Kind::Move).curve) <= 1.0 + 1e-4);
         // Slides never overshoot: a window would show a gap past its tile.
         for s in [AnimStyle::Fancy, AnimStyle::Fast] {
@@ -749,13 +883,40 @@ mod tests {
 
     #[test]
     fn rect_interpolation() {
-        let a = Rect::new(0, 0, 100, 50);
-        let b = Rect::new(200, 100, 300, 150);
-        assert_eq!(lerp_rect(a, b, 0.0), a);
-        assert_eq!(lerp_rect(a, b, 1.0), b);
-        assert_eq!(lerp_rect(a, b, 0.5), Rect::new(100, 50, 200, 100));
+        let (a, b) = (Rect::new(0, 0, 100, 50), Rect::new(200, 100, 300, 150));
+        let start = Instant::now();
+        let p = Path { from: a, to: b, start, dur: 100 * MS, curve: Bezier::new(0.25, 0.25, 0.75, 0.75), kick: [0.0; 4] };
+        assert_eq!((p.rect(start), p.rect(start + 100 * MS)), (a, b));
+        assert_eq!(p.rect(start + 50 * MS), Rect::new(100, 50, 200, 100));
         // Overshooting a shrink never makes a window vanish.
-        assert_eq!(lerp_rect(Rect::new(0, 0, 10, 10), Rect::new(0, 0, 1, 1), 1.5).w, 1);
+        let shrink = Path { from: Rect::new(0, 0, 10, 10), to: Rect::new(0, 0, 1, 1), curve: Bezier::new(0.0, 3.0, 0.5, 2.0), ..p };
+        assert_eq!(shrink.rect(start + 50 * MS).w, 1);
+    }
+
+    #[test]
+    fn a_glide_turned_around_keeps_its_speed_and_still_lands() {
+        // macOS's fancy timing, on every OS: only a back end that drives glides turns them around
+        // this way.
+        let t = Timing { dur: 400 * MS, curve: Bezier::new(0.32, 0.72, 0.0, 1.0), stagger: Duration::ZERO };
+        let start = Instant::now();
+        let first = Path { from: Rect::new(0, 0, 500, 100), to: Rect::new(0, 0, 900, 100), start, dur: t.dur, curve: t.curve, kick: [0.0; 4] };
+        let turn = start + t.dur / 5;
+        // Further out, and back where it came from: both carry on at the speed it had.
+        for w in [1300, 500] {
+            let next = Path { to: Rect::new(0, 0, w, 100), start: turn, ..first }.carrying_on(&first);
+            assert_eq!(next.from, first.rect(turn), "from where it was");
+            let (had, has) = (first.speed(0.2)[2], next.speed(0.0)[2]);
+            assert!(had > 500.0 && (had - has).abs() < had * 0.05, "to {w}: {had} then {has} px/s");
+            assert_eq!(next.rect(turn + t.dur).w, w, "and lands where it's going");
+        }
+        // A resize key held down: a step every 40 ms, then no more. It never goes past the end.
+        let (mut path, mut to, mut now) = (Path { to: Rect::new(0, 0, 590, 100), ..first }, 590, start);
+        for _ in 0..10 {
+            (now, to) = (now + 40 * MS, to + 90);
+            path = Path { to: Rect::new(0, 0, to, 100), start: now, ..first }.carrying_on(&path);
+        }
+        let furthest = (0..=400).map(|ms| path.rect(now + ms * MS).w).max().unwrap();
+        assert!(furthest <= to + 2, "{furthest} on the way to {to}");
     }
 
     #[test]
@@ -782,6 +943,8 @@ mod tests {
         next: Thumb,
         /// Runs glides itself (`Backend::glide`), as macOS does.
         drives: bool,
+        /// Covers what's behind the previews (`Backend::covers`), as macOS does.
+        covers: bool,
     }
 
     impl Backend for Fake {
@@ -818,6 +981,25 @@ mod tests {
         fn drives_glides(&self) -> bool {
             self.drives
         }
+        fn covers(&self) -> bool {
+            self.covers
+        }
+        fn prepare(&mut self, _: &[(Thumb, Rect)]) {
+            if self.covers {
+                self.log.push("prepare".into());
+            }
+        }
+        fn commit(&mut self) {
+            if self.covers {
+                self.log.push("commit".into());
+            }
+        }
+        fn retire(&mut self, t: Thumb) {
+            if self.covers { self.log.push(format!("retire {t}")) } else { self.drop_preview(t) }
+        }
+        fn raise(&mut self, _: Thumb) -> bool {
+            self.covers
+        }
         fn glide(&mut self, t: Thumb, p: Path, _: Option<Rect>) {
             self.log.push(format!("glide {t} {} {} to {} {}", p.from.x, p.from.y, p.to.x, p.to.y));
         }
@@ -850,6 +1032,7 @@ mod tests {
         assert!(a.tick(t0 + t.dur.mul_f32(0.8)).is_empty());
         assert_eq!(take(&mut a).last().map(String::as_str), Some("place 1 400 0"));
         // Lands, and it's arrived: opaque; the preview goes a frame later.
+        assert!(a.is_animating(1));
         assert_eq!(a.tick(t0 + t.dur), vec![(1, After::Nothing)]);
         assert_eq!(take(&mut a), ["show 1 400 0", "unfade 1"]);
         assert!(a.busy());
@@ -1009,6 +1192,37 @@ mod tests {
         let t1 = a.anims[&1].start;
         a.tick(t1 + t.dur);
         assert_eq!(take(&mut a), ["place 1 0 0", "unfade 1"]);
+    }
+
+    #[test]
+    fn under_a_cover_a_window_moves_once_as_its_glide_starts_and_the_previews_go_together() {
+        let mut a = animator();
+        (a.backend.drives, a.backend.covers) = (true, true);
+        let t = timing(AnimStyle::Fast, Kind::Move);
+        let (from, to) = (Rect::new(0, 0, 100, 100), Rect::new(400, 0, 100, 100));
+        a.hold();
+        assert!(a.glide(1, Glide::moving(from, to, t)));
+        assert!(a.glide(2, Glide::moving(to, from, t)));
+        a.raise(1);
+        assert!(!take(&mut a).iter().any(|l| l.starts_with("place")), "nothing moves before the cover is up");
+        a.release();
+        assert_eq!(take(&mut a), ["prepare", "glide 1 0 0 to 400 0", "place 1 400 0", "glide 2 400 0 to 0 0", "place 2 0 0", "commit"]);
+        // Sent somewhere else mid-glide, it moves there at once too.
+        a.hold();
+        a.glide(1, Glide::moving(from, from, t));
+        a.release();
+        assert!(take(&mut a).contains(&"place 1 0 0".into()));
+        // One lands well before the other: its preview stays up till both are done.
+        a.backend.slow.push(2);
+        let end = a.anims[&1].start + t.dur;
+        assert_eq!(a.tick(end), vec![(1, After::Nothing)]);
+        assert!(!a.is_animating(1) && a.is_animating(2), "the first one's border can come back");
+        a.tick(end + 8 * MS);
+        let log = take(&mut a);
+        assert!(log.contains(&"retire 1".into()) && !log.contains(&"idle".into()), "{log:?}");
+        a.tick(end + SETTLE_MAX + MS);
+        a.tick(end + SETTLE_MAX + 9 * MS);
+        assert_eq!(take(&mut a).last().map(String::as_str), Some("idle"));
     }
 
     #[test]

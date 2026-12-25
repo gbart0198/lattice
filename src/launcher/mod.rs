@@ -66,6 +66,20 @@ pub struct Style {
     pub foreground: Color,
     pub muted: Color,
     pub accent: Color,
+    /// The system's own look (macOS): the selected row and matched letters in ink rather than
+    /// the accent, which is left for the caret and the mode chips and follows the system's.
+    pub quiet: bool,
+    /// The same for a light appearance, when the launcher follows the system's. These colours
+    /// are then the dark one's.
+    pub day: Option<Box<Style>>,
+}
+
+impl Style {
+    /// The colours for a dark or light appearance, with the system's `accent` in a quiet look.
+    pub fn pick(&self, dark: bool, accent: Color) -> Style {
+        let t = if dark { self } else { self.day.as_deref().unwrap_or(self) };
+        Style { accent: if t.quiet { accent } else { t.accent }, day: None, ..t.clone() }
+    }
 }
 
 pub struct Options {
@@ -290,7 +304,8 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
     let options = WindowOptions {
         visible: false,
         borderless: true,
-        transparent: glass,
+        // macOS rounds the panel, glass or not, which takes a transparent window.
+        transparent: glass || cfg!(target_os = "macos"),
         always_on_top: true,
         resizable: false,
         min_size: Some((0.0, 0.0)),
@@ -303,13 +318,8 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
     // macOS: a panel that takes the keyboard without bringing lattice (or the window behind
     // it) to the front, so Escape hands the keys straight back.
     // Pop-up menu level: above the focus border (floating) and the bar (status).
-    .macos(move |m| {
-        let m = m.nonactivating_panel(true).level(101);
-        if glass {
-            m.corner_radius(ui::GLASS_RADIUS).shadow(true)
-        } else {
-            m
-        }
+    .macos(|m| {
+        m.nonactivating_panel(true).level(101).corner_radius(ui::GLASS_RADIUS).shadow(true)
     });
     WindowSpec::from_app("launcher", app).configured_options(options).into()
 }
@@ -318,6 +328,7 @@ pub fn window(opts: Options) -> rune::AnyWindowSpec {
 /// previews (`lattice --launcher-preview --snap out.png --scene setups`). Debug builds.
 pub fn preview(opts: Options) {
     let (jobs, _rx) = mpsc::channel();
+    let day = opts.style.day.is_some();
     let height = ui::height(opts.max_results);
     ui::set_style(opts.style, opts.max_results, false, opts.glass_opacity);
     let history = rank::History::load(std::env::temp_dir().join("lattice-preview-history.tsv"));
@@ -331,6 +342,11 @@ pub fn preview(opts: Options) {
         poll: Some(ui::poll),
         families: opts.families,
         scenes: &[
+            ("apps", |s: &mut ui::State| s.set_apps(sample_apps())),
+            ("typing", |s: &mut ui::State| {
+                s.set_apps(sample_apps());
+                s.set_query("me");
+            }),
             ("setups", |s: &mut ui::State| s.show_setups(true)),
             ("setups-filter", |s: &mut ui::State| {
                 s.show_setups(true);
@@ -343,10 +359,39 @@ pub fn preview(opts: Options) {
         ],
         ..AppSpec::new("lattice launcher", (opts.width, height), || unreachable!(), ui::view)
     };
-    App::new(spec).init(move || ui::State::new(history, jobs, ui_files, w, c, st)).color_scheme(rune::ColorScheme::Dark).run();
+    // Answers the icon requests, as the launcher's worker does.
+    let app = App::new(spec).init(move || ui::State::new(history, jobs, ui_files, w, c, st));
+    ui::PREVIEW_JOBS.with(|j| *j.borrow_mut() = Some(_rx));
+    if day { app.run() } else { app.color_scheme(rune::ColorScheme::Dark).run() }
+}
+
+/// Apps every Mac has, for headless pictures (an empty list elsewhere).
+fn sample_apps() -> Vec<platform::App> {
+    let at = |name: &str, dir: &str| platform::App { name: Arc::from(name), id: Arc::from(format!("{dir}/{name}.app")) };
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let mut out: Vec<platform::App> = ["Calendar", "Mail", "Maps", "Messages", "Music", "Notes", "Photos", "Reminders"].iter().map(|n| at(n, "/System/Applications")).collect();
+    out.push(at("Safari", "/Applications"));
+    out.push(at("Terminal", "/System/Applications/Utilities"));
+    out.push(at("Calculator", "/System/Applications"));
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
 }
 
 fn sample_setups() -> Vec<SetupEntry> {
+    let mut list = made_up_setups();
+    if cfg!(target_os = "macos") {
+        // The same ones, with apps every Mac has.
+        let ours = ["1: Safari, Terminal, Notes  ·  2: Mail  ·  3: Messages", "1: Notes, Music, Reminders", "4: Notes, Mail", "1: Photos, Safari, Messages  ·  2: Music"];
+        for (e, detail) in list.iter_mut().zip(ours) {
+            e.detail = detail.into();
+        }
+    }
+    list
+}
+
+fn made_up_setups() -> Vec<SetupEntry> {
     // One screen, or (Streaming) two side by side.
     let one = [[0.0, 0.0, 1.0, 1.0]];
     let t = |v: &[[f32; 4]]| crate::setups::Thumb { aspect: 1.9, screens: one.to_vec(), tiles: v.to_vec() };

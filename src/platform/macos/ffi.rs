@@ -260,7 +260,9 @@ unsafe extern "C" {
     pub fn CGContextRelease(ctx: *mut c_void);
     pub fn CGImageRelease(image: *mut c_void);
     pub fn CGWindowListCreateImage(bounds: CGRect, options: u32, window: u32, image_options: u32) -> *mut c_void;
+    pub fn CGWindowListCreateImageFromArray(bounds: CGRect, windows: CFArrayRef, image_options: u32) -> *mut c_void;
     pub fn CGPreflightScreenCaptureAccess() -> bool;
+    pub fn CGRequestScreenCaptureAccess() -> bool;
     pub fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *const c_void;
     pub fn CGColorRelease(color: *const c_void);
 }
@@ -272,7 +274,7 @@ pub const kCGWindowListOptionIncludingWindow: u32 = 1 << 3;
 unsafe extern "C" {
     pub fn CACurrentMediaTime() -> f64;
 }
-pub const kCGWindowImageBoundsIgnoreFraming: u32 = 1 << 0;
+pub const kCGWindowImageDefault: u32 = 0;
 
 // libdispatch (in libSystem)
 

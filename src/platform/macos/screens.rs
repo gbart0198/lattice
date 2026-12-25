@@ -104,6 +104,14 @@ fn read_cg() -> Vec<MonitorInfo> {
         .collect()
 }
 
+/// For tests that move real windows: reads the screens once from CoreGraphics, a pixel a point.
+/// A test has no main thread to ask, and would wait on it every time.
+#[cfg(test)]
+pub fn prime() {
+    SCALE.store(1.0f64.to_bits(), Ordering::Relaxed);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = read_cg();
+}
+
 pub fn monitors() -> Vec<MonitorInfo> {
     let mut v = super::on_main(read, Duration::from_secs(2)).unwrap_or_else(|| {
         log::warn!("macOS: the main thread didn't answer; monitors' work areas include the menu bar and Dock");

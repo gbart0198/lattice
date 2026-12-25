@@ -326,7 +326,8 @@ pub struct Border {
     pub enabled: bool,
     /// Line width, logical pixels.
     pub width: f32,
-    /// Corner radius; Windows 11 windows use 8.
+    /// Corner radius; Windows 11 windows use 8. Left at that, it follows each window's own
+    /// corners on macOS (`corner`).
     pub radius: f32,
     pub color: String,
     /// Glow blur size in logical pixels; 0 draws a flat line.
@@ -342,6 +343,12 @@ impl Default for Border {
 }
 
 impl Border {
+    /// The radius to draw around a window whose own is `window` (None where the system doesn't
+    /// say): that one, unless `radius` was changed from its default.
+    pub fn corner(&self, window: Option<f32>) -> f32 {
+        window.filter(|_| self.radius == Border::default().radius).unwrap_or(self.radius)
+    }
+
     /// How far the overlay extends past the window on each side, in logical pixels.
     pub fn margin(&self) -> f32 {
         if self.glow > 0.0 { self.glow * 1.5 } else { 1.0 }
@@ -666,6 +673,33 @@ pub fn config_path() -> PathBuf {
 
 /// Loads the config, writing the default file first if none exists. Errors fall back to the
 /// built-in defaults and are logged, so a typo never leaves you without keybinds.
+/// config.toml as it is, or the default one when there's none yet. An error is a file that's
+/// there and can't be read, which must never be taken for an empty one and written over.
+pub fn text() -> std::io::Result<String> {
+    match std::fs::read_to_string(config_path()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default_config().to_string()),
+        r => r,
+    }
+}
+
+/// Writes `layout` as `[general] layout` in config.toml, leaving the rest of the file as it is.
+pub fn set_layout(layout: LayoutKind) -> Result<(), String> {
+    let path = config_path();
+    let text = text().map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
+    let out = with_layout(&text, layout)?;
+    std::fs::write(&path, out).map_err(|e| format!("couldn't write {}: {e}", path.display()))
+}
+
+fn with_layout(text: &str, layout: LayoutKind) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml doesn't parse: {e}"))?;
+    let mut value = toml_edit::Value::from(layout.name());
+    if let Some(old) = doc.get("general").and_then(|g| g.get("layout")).and_then(|l| l.as_value()) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    doc["general"]["layout"] = toml_edit::Item::Value(value);
+    Ok(doc.to_string())
+}
+
 pub fn load() -> Config {
     let path = config_path();
     if !path.exists() {
@@ -749,6 +783,10 @@ pub enum Command {
     Close(Option<crate::platform::WindowId>),
     Retile,
     Reload,
+    /// Read config.toml again after the settings window changed it: like `Reload`, but each
+    /// workspace keeps the layout and sizes it has unless their defaults changed (not bindable).
+    #[cfg_attr(windows, allow(dead_code))] // sent by macOS's settings window
+    Apply,
     Exec(String),
     /// Show or hide the app launcher.
     Launcher,
@@ -770,6 +808,10 @@ pub enum Command {
     /// Show the launcher's setup picker.
     SetupPicker,
     Quit,
+    /// Quit for a lattice that's about to start in its place, leaving hidden windows where they
+    /// are for it to take over (not bindable).
+    #[cfg_attr(windows, allow(dead_code))] // only macOS can take hidden windows over
+    HandOver,
 }
 
 impl Command {
@@ -1039,6 +1081,15 @@ mod tests {
             parse_command(cmd).unwrap_or_else(|e| panic!("{e}"));
         }
         assert_eq!(build_keymap(&cfg).len(), cfg.keybinds.len());
+    }
+
+    #[test]
+    fn setting_the_layout_leaves_the_file_alone() {
+        let out = with_layout("# mine\n[general]\nlayout = \"dwindle\" # spiral\ngaps_inner = 3\n", LayoutKind::Master).unwrap();
+        assert_eq!(out, "# mine\n[general]\nlayout = \"master\" # spiral\ngaps_inner = 3\n");
+        let cfg: Config = toml::from_str(&with_layout("", LayoutKind::Monocle).unwrap()).unwrap();
+        assert_eq!(cfg.general.layout, LayoutKind::Monocle);
+        assert!(with_layout("[general", LayoutKind::Master).is_err());
     }
 
     #[test]

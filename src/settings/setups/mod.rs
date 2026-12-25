@@ -21,7 +21,7 @@
 //! behind the headless `--scene setups*` previews.
 
 mod canvas;
-mod catalog;
+pub(super) mod catalog;
 mod io;
 mod model;
 mod samples;

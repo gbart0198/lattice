@@ -72,6 +72,9 @@ pub fn key_down(mods: u8, key: u32, escape: bool) -> Key {
         shared::tour_escape();
         return Key::Swallow;
     }
+    if shared::keys_held() {
+        return Key::Pass;
+    }
     match KEYMAP.read().ok().and_then(|k| k.as_ref()?.get(&(mods, key)).cloned()) {
         Some(cmd) => Key::Run(cmd),
         None => Key::Pass,
@@ -93,6 +96,7 @@ pub fn run(cfg: Config) {
     let sources = os::install();
 
     let mut wm = Wm::new(cfg);
+    shared::finish_resume();
     wm.start_events();
     log::info!("lattice running");
 
@@ -126,7 +130,10 @@ pub fn run(cfg: Config) {
                             }
                             Err(e) => req.reply.send(Err(e)),
                         },
-                        Op::Query(q) => req.reply.send(Ok(query_json(&wm.state(true), q))),
+                        Op::Query(q) => {
+                            wm.settle_resize();
+                            req.reply.send(Ok(query_json(&wm.state(true), q)))
+                        }
                         // Answered by `ipc::receive`; never queued.
                         Op::Subscribe => {}
                     }

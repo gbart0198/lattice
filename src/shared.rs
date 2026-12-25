@@ -115,6 +115,7 @@ pub fn mark_hidden(hwnd: WindowId, hidden: bool) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // only Windows makes windows transparent
 pub fn mark_faded(hwnd: WindowId, faded: Option<win::Faded>) {
     let mut g = FADED.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
@@ -143,6 +144,21 @@ pub fn flush_hidden() {
     save_faded(g.as_ref());
 }
 
+/// Whether lattice was allowed to move windows when it started. Until it is (macOS, before
+/// Accessibility is on) it has hidden nothing and taken nothing over, and the record of what an
+/// earlier lattice hid is for the one that starts once it's allowed.
+static STARTED_ALLOWED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_started_allowed(allowed: bool) {
+    STARTED_ALLOWED.store(allowed, Ordering::SeqCst);
+}
+
+/// Whether windows can be brought back, and so the record of them dropped: allowed from the start,
+/// and still.
+fn may_restore() -> bool {
+    STARTED_ALLOWED.load(Ordering::SeqCst) && crate::platform::process::may_control_windows()
+}
+
 /// Shows every window lattice hid, and makes every one it made transparent opaque again. Safe
 /// to call from a panic hook.
 pub fn restore_hidden() {
@@ -156,6 +172,9 @@ pub fn restore_hidden() {
     }
     drop(g);
     let _ = std::fs::remove_file(faded_path());
+    if HANDING_OVER.load(Ordering::SeqCst) || !may_restore() {
+        return;
+    }
     let mut g = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(set) = g.take() {
         for hwnd in set {
@@ -164,7 +183,12 @@ pub fn restore_hidden() {
             }
         }
     }
+    // Parked by the last lattice and not back on a workspace yet (a crash while starting).
+    for h in win::unclaimed() {
+        win::show(h);
+    }
     let _ = std::fs::remove_file(hidden_path());
+    let _ = std::fs::remove_file(handover_path());
 }
 
 // The hidden set is also kept on disk, so windows come back even if lattice is killed
@@ -206,8 +230,89 @@ fn parse_faded(line: &str) -> Option<(WindowId, u32, win::Faded)> {
     Some((hwnd, pid, win::Faded::decode(p)?))
 }
 
-/// Called at startup: shows windows a previous lattice hid and never got to restore.
+// ---------------------------------------------------------------------------------------------
+// Restarting without the windows on hidden workspaces flying back on screen and away again: the
+// lattice quitting leaves them parked and says where each one goes (`hand_over`), and the one
+// starting in its place takes them as they are (`resume`). `hidden.txt` stays as it is
+// throughout, so if the new one never comes up, `lattice --restore` or the next start still
+// brings them back.
+
+/// This lattice is quitting for another: `restore_hidden` leaves hidden windows alone.
+static HANDING_OVER: AtomicBool = AtomicBool::new(false);
+/// How old a handover may be: a restart takes a second or two.
+const HANDOVER_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn handover_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("handover.txt")
+}
+
+/// One "hwnd pid x y w h" line per parked window.
+fn handover_text(windows: &[(WindowId, crate::layout::Rect)], pid: impl Fn(WindowId) -> u32) -> String {
+    windows.iter().map(|(h, r)| format!("{h:x} {} {} {} {} {}\n", pid(*h), r.x, r.y, r.w, r.h)).collect()
+}
+
+fn parse_handover(line: &str) -> Option<(WindowId, u32, crate::layout::Rect)> {
+    let mut p = line.split_whitespace();
+    let hwnd = isize::from_str_radix(p.next()?, 16).ok()?;
+    let pid = p.next()?.parse().ok()?;
+    let mut n = p.map(|f| f.parse::<i32>().ok());
+    Some((hwnd, pid, crate::layout::Rect::new(n.next()??, n.next()??, n.next()??, n.next()??)))
+}
+
+/// Leaves the parked windows to the next lattice. When that can't be written down they're
+/// restored as on any other exit.
+pub fn hand_over() {
+    flush_hidden();
+    match std::fs::write(handover_path(), handover_text(&win::parked(), win::pid)) {
+        Ok(()) => HANDING_OVER.store(true, Ordering::SeqCst),
+        Err(e) => log::warn!("couldn't hand windows over: {e}"),
+    }
+}
+
+/// Whether the parked windows have been left to the next lattice.
+pub fn handing_over() -> bool {
+    HANDING_OVER.load(Ordering::SeqCst)
+}
+
+/// At startup: takes over the windows the last lattice left parked. False when there's no
+/// handover (or a stale one, or lattice may not move windows): then what's hidden is recovered.
+pub fn resume() -> bool {
+    let path = handover_path();
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < HANDOVER_FRESH));
+    let text = std::fs::read_to_string(&path);
+    let Some(text) = text.ok().filter(|_| fresh) else {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    };
+    let windows: Vec<_> = text.lines().filter_map(parse_handover).filter(|(h, pid, _)| win::is_window(*h) && win::pid(*h) == *pid).collect();
+    let taken = windows.iter().all(|(h, _, home)| win::take_over(*h, *home));
+    if taken {
+        log::info!("took over {} parked window(s) from the last lattice", windows.len());
+    }
+    taken
+}
+
+/// Once the windows are back on their workspaces: any left over from the handover goes back on
+/// screen.
+pub fn finish_resume() {
+    if !may_restore() {
+        return;
+    }
+    for h in win::unclaimed() {
+        log::info!("{h:#x} was handed over but has no workspace; showing it");
+        win::show(h);
+    }
+    // Not before: until now a crash would have needed it.
+    let _ = std::fs::remove_file(handover_path());
+}
+
+/// Called at startup: shows windows a previous lattice hid and never got to restore. Does nothing
+/// while lattice may not move windows.
 pub fn recover_hidden_from_last_run() {
+    if !may_restore() {
+        log::warn!("not allowed to move windows: the ones an earlier lattice hid stay hidden for now");
+        return;
+    }
     if let Ok(text) = std::fs::read_to_string(faded_path()) {
         let mut restored = 0;
         for (hwnd, pid, f) in text.lines().filter_map(parse_faded) {
@@ -369,7 +474,37 @@ pub fn tour_active() -> bool {
     seen != 0 && now_ms().saturating_sub(seen) < 1500
 }
 
+/// Until when keybinds pass keys on, while the settings window records a shortcut (`now_ms`).
+static KEYS_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// The settings window started recording a shortcut (or still is), or stopped.
+#[cfg_attr(windows, allow(dead_code))] // only macOS's settings window records shortcuts
+pub fn hold_keys(hold: bool) {
+    KEYS_HELD.store(if hold { now_ms() + 1500 } else { 0 }, Ordering::Relaxed);
+}
+
+/// Whether keybinds pass keys on. Lapses by itself when the settings window stops asking.
+pub fn keys_held() -> bool {
+    now_ms() < KEYS_HELD.load(Ordering::Relaxed)
+}
+
 /// The keyboard hook saw Escape while the tour ran.
 pub fn tour_escape() {
     TOUR_ESC.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Rect;
+
+    #[test]
+    fn a_handover_reads_back_as_written() {
+        let windows = [(0x1d6, Rect::new(-10, 68, 1500, 900)), (0x52, Rect::new(8, 8, 640, 480))];
+        let text = handover_text(&windows, |h| h as u32 + 1);
+        let back: Vec<_> = text.lines().filter_map(parse_handover).collect();
+        assert_eq!(back, [(0x1d6, 0x1d7, windows[0].1), (0x52, 0x53, windows[1].1)]);
+        assert_eq!(parse_handover("52 83 1 2 3"), None, "a line cut short");
+        assert_eq!(parse_handover(""), None);
+    }
 }

@@ -93,6 +93,9 @@ pub fn file_icon(path: &str, size: u32) -> Option<Icon> {
     if path.is_empty() || size == 0 || size > 1024 {
         return None;
     }
+    // Without symlinks: Safari's bundle is one, and its icon would wear an alias arrow.
+    let real = std::fs::canonicalize(path).ok().and_then(|p| p.to_str().map(str::to_string));
+    let path = real.as_deref().unwrap_or(path);
     let rgba = objc2::rc::autoreleasepool(|_| {
         let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
         render(&image, size)

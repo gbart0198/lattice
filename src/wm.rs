@@ -113,6 +113,12 @@ pub struct Wm {
     /// Windows lattice has asked to be hidden, and when.
     hidden: HashMap<WindowId, Instant>,
     pub quit: bool,
+    /// Quitting for another lattice: the parked windows are left to it (`shared::hand_over`).
+    handing_over: bool,
+    /// Whether the OS let lattice see and move windows when it started.
+    sees_windows: bool,
+    /// Taking in windows that were already open: they're tiled once all of them are in.
+    adopting: bool,
     pub reload_keymap: bool,
     /// The focus border (None when turned off).
     border: Option<crate::border::Border>,
@@ -121,6 +127,8 @@ pub struct Wm {
     border_watch: Option<WindowId>,
     /// Something happened that may move the border; `update_border` looks once per batch.
     border_dirty: bool,
+    /// A workspace whose splits changed and isn't laid out yet (`settle_resize`).
+    resized: Option<usize>,
     /// The bar's window (0 until found), and whether it's hidden behind a fullscreen app
     /// (`update_bar`).
     bar: WindowId,
@@ -208,10 +216,14 @@ impl Wm {
             pending_hide: HashMap::new(),
             hidden: HashMap::new(),
             quit: false,
+            handing_over: false,
+            sees_windows: crate::platform::process::may_control_windows(),
+            adopting: false,
             reload_keymap: false,
             border: crate::border::Border::new(cfg.border.clone()),
             border_watch: None,
             border_dirty: true,
+            resized: None,
             bar: 0,
             bar_hidden: false,
             anim: Animator::new(),
@@ -298,6 +310,9 @@ impl Wm {
     fn adopt(&mut self, restored: &HashMap<WindowId, Restored>) {
         let mut all = win::enum_windows();
         all.reverse(); // bottom of the z-order first, so the topmost window ends up focused
+        // Tiled once they're all in, by the caller: laying out after each one would shuffle the
+        // windows already there as often as there are windows.
+        self.adopting = true;
         for hwnd in all {
             if !self.windows.contains_key(&hwnd) {
                 let r = restored.get(&hwnd).copied();
@@ -305,6 +320,7 @@ impl Wm {
                 self.try_manage_at(hwnd, Some(mon), r, false);
             }
         }
+        self.adopting = false;
     }
 
     /// Starts from the state a previous lattice saved: its workspace layouts and split sizes,
@@ -493,8 +509,10 @@ impl Wm {
             log::info!("{hwnd:#x} ({}) takes its place in setup '{}'", self.windows[&hwnd].exe, self.restore.as_ref().map_or("", |r| r.name.as_str()));
             self.arrange_restored();
         }
-        self.retile(ws);
-        self.publish();
+        if !self.adopting {
+            self.retile(ws);
+            self.publish();
+        }
         true
     }
 
@@ -502,6 +520,7 @@ impl Wm {
         let Some(w) = self.windows.remove(&hwnd) else { return };
         log::info!("unmanage {hwnd:#x} '{}'", w.title);
         self.anim.cancel(hwnd, false);
+        self.anim.forget(hwnd);
         self.pending_hide.remove(&hwnd);
         self.pending_show.remove(&hwnd);
         // A window lattice stops managing is never left hidden: one still open (macOS can lose
@@ -544,6 +563,7 @@ impl Wm {
             // Mid-animation it's transparent: it stays so until the hide lands, so it never
             // flashes up where it is.
             self.anim.cancel(hwnd, true);
+            self.anim.forget(hwnd);
             self.hidden.insert(hwnd, Instant::now());
             if win::is_visible(hwnd) {
                 *self.pending_hide.entry(hwnd).or_default() += 1;
@@ -602,7 +622,7 @@ impl Wm {
 
     /// Glides started from now on wait for `animate` to start them, together: the WM loop
     /// holds them over each batch of events and commands, so the time a batch takes (macOS
-    /// snapshots each window it animates) doesn't eat into the start of its glides.
+    /// takes a picture of each window it animates) doesn't eat into the start of its glides.
     pub fn hold_animations(&mut self) {
         self.anim.hold();
     }
@@ -610,7 +630,13 @@ impl Wm {
     /// Moves animating windows one frame on. The WM loop calls this on every wakeup; the frame
     /// clock wakes it once a frame while anything moves.
     pub fn animate(&mut self) {
-        // The batch is done: what it started starts now, together.
+        self.settle_resize();
+        // The batch is done: what it started starts now, together. Under a cover, the border
+        // goes along with its window.
+        if self.border.is_some() && (self.anim.starting() || self.border_dirty && self.anim.busy()) {
+            let focused = self.focused_window();
+            self.anim.outline(focused);
+        }
         self.anim.release();
         if !self.anim.busy() {
             return;
@@ -648,28 +674,41 @@ impl Wm {
         self.anim.target(hwnd).or_else(|| win::frame_rect(hwnd))
     }
 
-    /// Puts a window at `r`, in one move. With animations on, its preview glides there from
-    /// where it appears to be while the window itself, invisible, waits to be moved when the
-    /// preview lands.
+    /// The style to animate with: the one in the config, or None with animations off there or
+    /// "Reduce motion" on in macOS.
+    fn motion(&self) -> Option<AnimStyle> {
+        self.cfg.animations.active().filter(|_| !platform::process::reduce_motion())
+    }
+
+    /// Puts a window at `r`, in one move (see `tile_move`).
     fn place_tile(&mut self, hwnd: WindowId, r: Rect) {
+        if self.tile_move(hwnd, r) {
+            win::place(hwnd, r);
+        }
+    }
+
+    /// Sends a window to `r`. With animations on, its preview glides there from where it appears
+    /// to be; the window itself moves once, out of sight. True when the caller has to move it
+    /// there itself, at once.
+    fn tile_move(&mut self, hwnd: WindowId, r: Rect) -> bool {
         if self.anim.target(hwnd) == Some(r) {
-            return;
+            return false;
         }
         let cur = self.rect_of_now(hwnd);
         let maximized = win::is_maximized(hwnd);
-        if let (Some(style), Some(c)) = (self.cfg.animations.active(), cur)
+        if let (Some(style), Some(c)) = (self.motion(), cur)
             && c != r
             && !maximized
             && !self.hidden.contains_key(&hwnd)
             && win::is_visible(hwnd)
             && self.anim.glide(hwnd, Glide::moving(c, r, anim::timing(style, Kind::Move)))
         {
-            return;
+            // The focus border sits it out (on macOS its picture goes along: `outline`).
+            self.border_dirty = true;
+            return false;
         }
         self.stop_anim(hwnd);
-        if win::frame_rect(hwnd) != Some(r) || maximized {
-            win::place(hwnd, r);
-        }
+        win::frame_rect(hwnd) != Some(r) || maximized
     }
 
     /// True once a window lattice hid has been hidden long enough that events about it are
@@ -722,9 +761,17 @@ impl Wm {
     /// Lays out one monitor; returns how many windows it tiles.
     fn retile_monitor(&mut self, ws_idx: usize, mon: usize) -> usize {
         let (placements, top, n) = self.layout_monitor(ws_idx, mon);
-        for (hwnd, r) in placements {
-            self.place_tile(hwnd, r);
-        }
+        let mut moves: Vec<(WindowId, Rect)> = placements.into_iter().filter(|&(h, r)| self.tile_move(h, r)).collect();
+        // The focused one last: its border follows as soon as it's there, not after the others.
+        let focused = self.focused_window();
+        moves.sort_by_key(|m| Some(m.0) == focused);
+        let border = moves.last().filter(|m| Some(m.0) == focused).copied();
+        let scale = self.monitors.get(mon).map_or(1.0, |m| m.info.scale);
+        win::place_all(&moves, || {
+            if let (Some((h, r)), Some(b)) = (border, self.border.as_mut()) {
+                b.set(Some((r, scale, win::corner_radius(h))));
+            }
+        });
         if let Some(t) = top {
             win::raise(t);
         }
@@ -769,7 +816,16 @@ impl Wm {
             }
             None => return,
         }
-        self.retile(ws_idx);
+        self.resized = Some(ws_idx);
+    }
+
+    /// Lays out the workspace `resize_dir` changed. Once per batch, before anyone asks where the
+    /// windows are: a resize key held down repeats faster than most apps redraw, and doing each
+    /// step would leave them ever further behind.
+    pub fn settle_resize(&mut self) {
+        if let Some(ws) = self.resized.take() {
+            self.retile(ws);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -782,7 +838,17 @@ impl Wm {
             return;
         }
         self.active = ws;
-        let Some(style) = self.cfg.animations.active() else {
+        let Some(style) = self.motion().filter(|_| anim::slides_workspaces()) else {
+            // Hidden windows are told their tile before they're shown (the layout or a gap may
+            // have changed while they were away), so each comes back in one move to where it
+            // belongs, not to its old spot first.
+            for mon in 0..self.monitors.len() {
+                for (hwnd, r) in self.layout_monitor(ws, mon).0 {
+                    if self.hidden.contains_key(&hwnd) && win::frame_rect(hwnd) != Some(r) {
+                        win::place(hwnd, r);
+                    }
+                }
+            }
             // Show the incoming windows first, then hide the outgoing ones: no flash of desktop.
             for hwnd in self.workspaces[ws].windows.clone() {
                 self.show_window(hwnd);
@@ -840,8 +906,7 @@ impl Wm {
             };
             let clip = Some(self.tiling_area(w.mon));
             // A hidden window is placed first (it only notes where it'll be shown), so the
-            // animator takes it with its new tile: on macOS a parked window stays parked until
-            // its snapshot lands there. One on screen is placed once its preview hides it.
+            // animator takes it with its new tile. One on screen is placed once its preview hides it.
             let moved = win::frame_rect(hwnd) != Some(target);
             if moved && !on_screen {
                 win::place(hwnd, target);
@@ -963,7 +1028,8 @@ impl Wm {
         self.note_focus(hwnd);
         if to == self.active || follow {
             self.show_window(hwnd);
-        } else if let Some(style) = self.cfg.animations.active()
+        } else if let Some(style) = self.motion()
+            && anim::slides_workspaces()
             && from == self.active
         {
             // Off it goes, the way that workspace lies.
@@ -1148,6 +1214,10 @@ impl Wm {
     // Commands
 
     pub fn command(&mut self, cmd: Command) {
+        // Anything else goes by where the windows are.
+        if !matches!(cmd, Command::ResizeDir(..)) {
+            self.settle_resize();
+        }
         log::debug!("command {cmd:?}");
         self.border_dirty = true;
         self.events_dirty = true;
@@ -1236,20 +1306,35 @@ impl Wm {
                 self.retile(self.active);
                 self.publish();
             }
-            Command::Reload => {
+            Command::Reload | Command::Apply => {
                 let cfg = config::load();
+                let (old, new) = (&self.cfg.general, &cfg.general);
+                // A reload puts every workspace back on the defaults. A change made in the
+                // settings window only takes to them the defaults it changed, so moving the gap
+                // slider doesn't undo a workspace's own layout or the splits dragged on it.
+                let all = matches!(cmd, Command::Reload);
+                let (layout, split, master) =
+                    (all || old.layout != new.layout, all || old.split_ratio != new.split_ratio, all || old.master_ratio != new.master_ratio);
                 for ws in &mut self.workspaces {
-                    ws.layout = cfg.general.layout;
-                    ws.split_ratio = cfg.general.split_ratio;
-                    ws.master_ratio = cfg.general.master_ratio;
-                    ws.splits.clear();
+                    if layout {
+                        ws.layout = new.layout;
+                    }
+                    if split {
+                        ws.split_ratio = new.split_ratio;
+                    }
+                    if master {
+                        ws.master_ratio = new.master_ratio;
+                    }
+                    if layout || split {
+                        ws.splits.clear();
+                    }
                 }
                 let old_rules = std::mem::replace(&mut self.cfg, cfg).rules;
                 // The border is ours (not the bar's), so its settings can apply right away.
                 self.border = None;
                 self.border = crate::border::Border::new(self.cfg.border.clone());
                 self.build_workspaces();
-                if self.cfg.animations.active().is_none() {
+                if self.motion().is_none() {
                     // Turned off: land whatever is mid-flight right away.
                     self.finish_animations();
                 }
@@ -1288,6 +1373,10 @@ impl Wm {
             Command::SetupPicker => crate::launcher::toggle_setups(self.launcher_area()),
             Command::OpenConfig => open_config(),
             Command::Quit => self.quit = true,
+            Command::HandOver => {
+                self.quit = true;
+                self.handing_over = true;
+            }
         }
     }
 
@@ -1734,7 +1823,9 @@ impl Wm {
     /// Writes `state.json` if something it keeps changed. The WM loop calls this once per
     /// batch, so it's as current as the last thing that happened if lattice crashes.
     pub fn save_state(&mut self) {
-        if !std::mem::take(&mut self.state_dirty) {
+        // Not allowed to see windows (macOS, until Accessibility is on), it would write down that
+        // there are none, over what the last lattice knew.
+        if !std::mem::take(&mut self.state_dirty) || !self.sees_windows {
             return;
         }
         let Ok(json) = serde_json::to_string(&self.snapshot()) else { return };
@@ -1770,6 +1861,9 @@ impl Wm {
         // next real change.
         if !matches!(ev, Event::Location(_) | Event::NameChange(_)) {
             self.state_dirty = true;
+        }
+        if matches!(ev, Event::Show(_) | Event::Hide(_) | Event::Destroy(_) | Event::Foreground(_)) {
+            self.anim.look_again();
         }
         match ev {
             Event::Show(h) => {
@@ -2017,7 +2111,7 @@ impl Wm {
         });
         let placed = target.and_then(|h| {
             let scale = self.monitors.get(self.windows[&h].mon).map(|m| m.info.scale).unwrap_or(1.0);
-            Some((win::frame_rect(h)?, scale))
+            Some((win::frame_rect(h)?, scale, win::corner_radius(h)))
         });
         if let Some(b) = self.border.as_mut() {
             b.set(placed);
@@ -2074,6 +2168,13 @@ impl Wm {
         self.save_state();
         self.finish_animations();
         self.anim.flush();
+        if self.handing_over {
+            shared::hand_over();
+            // Written down: the next lattice has them now.
+            if shared::handing_over() {
+                return;
+            }
+        }
         shared::restore_hidden();
         for h in self.hidden.keys() {
             win::show(*h);

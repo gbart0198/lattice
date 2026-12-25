@@ -76,6 +76,20 @@ pub fn is_minimized(hwnd: Hwnd) -> bool {
     unsafe { IsIconic(h(hwnd)).as_bool() }
 }
 
+/// `place` for several windows. Nothing waits for an app here, so there's no telling when the
+/// last one is there: `placed` never runs (on macOS it does then).
+pub fn place_all(windows: &[(Hwnd, Rect)], _placed: impl FnOnce()) {
+    for &(h, r) in windows {
+        place(h, r);
+    }
+}
+
+/// How round the window's corners are, where the system says; Windows' are all the same, which
+/// is what `[border] radius` starts at.
+pub fn corner_radius(_: Hwnd) -> Option<f32> {
+    None
+}
+
 pub fn is_maximized(hwnd: Hwnd) -> bool {
     unsafe { IsZoomed(h(hwnd)).as_bool() }
 }
@@ -414,6 +428,20 @@ pub fn hide(hwnd: Hwnd) {
     unsafe {
         let _ = ShowWindowAsync(h(hwnd), SW_HIDE);
     }
+}
+
+/// Windows hidden with `SW_HIDE` aren't handed to the next lattice (`control::hand_over`): it
+/// couldn't tell them from the ones apps hide themselves.
+pub fn parked() -> Vec<(Hwnd, Rect)> {
+    Vec::new()
+}
+
+pub fn take_over(_: Hwnd, _: Rect) -> bool {
+    false
+}
+
+pub fn unclaimed() -> Vec<Hwnd> {
+    Vec::new()
 }
 
 pub fn show(hwnd: Hwnd) {

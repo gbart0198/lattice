@@ -87,3 +87,60 @@ pub fn open_file(path: &Path) {
         log::error!("open {}: {e}", path.display());
     }
 }
+
+/// Whether macOS lets lattice move windows and hear its shortcuts (Accessibility).
+pub fn may_control_windows() -> bool {
+    super::ax::trusted(false)
+}
+
+/// What System Settings calls that permission: macOS 27 renamed it.
+pub fn control_permission() -> &'static str {
+    if macos_major() >= 27 { "Device Control and Data Access" } else { "Accessibility" }
+}
+
+/// Whether "Reduce motion" is on in System Settings (Accessibility, Motion). Safe on any thread,
+/// as the rest of NSWorkspace here.
+pub fn reduce_motion() -> bool {
+    objc2::rc::autoreleasepool(|_| unsafe { objc2::msg_send![&*objc2_app_kit::NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldReduceMotion] })
+}
+
+/// macOS's major version: 27 for 27.2; 0 when it doesn't say.
+fn macos_major() -> u32 {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    let ok = unsafe { libc::sysctlbyname(c"kern.osproductversion".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+    let text = if ok { std::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or_default() } else { "" };
+    text.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// Whether macOS lets lattice take pictures of windows, which `anim` needs (Screen Recording).
+/// Given while lattice runs, it counts from its next start.
+pub fn may_picture_windows() -> bool {
+    unsafe { super::ffi::CGPreflightScreenCaptureAccess() }
+}
+
+/// Has macOS ask for that; it does once, and puts lattice in the list in System Settings.
+pub fn ask_to_picture_windows() {
+    unsafe { super::ffi::CGRequestScreenCaptureAccess() };
+}
+
+/// Asks to control windows: macOS's own question the first time (which also puts lattice in the
+/// list), the list itself after that.
+pub fn ask_to_control_windows(again: bool) {
+    if !again {
+        super::ax::trusted(true);
+        return;
+    }
+    let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    if let Err(e) = Command::new("open").arg(pane).spawn() {
+        log::error!("open {pane}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_says_which_it_is() {
+        assert!(super::macos_major() >= 11, "{}", super::macos_major());
+    }
+}

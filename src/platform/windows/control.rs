@@ -49,6 +49,14 @@ impl Lattice {
         unsafe { PostMessageW(Some(self.0), WM_RELOAD, WPARAM(0), LPARAM(0)).is_ok() }
     }
 
+    /// Only macOS's settings window records shortcuts.
+    pub fn hold_keys(&self, _hold: bool) {}
+
+    /// `reload` after the settings window saved (the same thing here).
+    pub fn apply(&self) -> bool {
+        self.reload()
+    }
+
     /// Asks it to quit the clean way (every hidden window shown again).
     pub fn quit(&self) {
         unsafe {

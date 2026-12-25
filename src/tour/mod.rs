@@ -14,9 +14,14 @@
 //! its config folder (fresh installs and upgrades from before the tour alike). Finishing or
 //! skipping writes the marker. `lattice --tour`, the `tour` command (Win+Shift+/ by default)
 //! replay it; starting it while it shows ends it.
+//!
+//! macOS has a welcome window instead (`mac`): its own process and marker the same way.
 
+mod mac;
 mod preview;
 mod view;
+
+pub use mac::mark;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -533,15 +538,22 @@ fn finish(live: bool) {
     }
 }
 
-/// Starts the tour process (lattice's `tour` command, and its first run). Starting it while it
-/// shows ends it.
+/// Starts the tour process (lattice's `tour` command). Starting it while it shows ends it.
 pub fn start() {
+    spawn(&["--tour"]);
+}
+
+/// Says a tour that's already showing should be left alone: lattice restarts itself during the
+/// welcome on macOS (once it's allowed to move windows), and isn't asking for it to end.
+const UNLESS_SHOWING: &str = "--unless-showing";
+
+fn spawn(args: &[&str]) {
     // We're handling the user's key press: let the tour come to the front.
     process::allow_set_foreground();
     match std::env::current_exe() {
         Ok(exe) => {
             if let Err(e) = std::process::Command::new(exe)
-                .arg("--tour")
+                .args(args)
                 .env_remove(crate::CPU_FIRST_ENV)
                 .env_remove(crate::WHOLE_FRAMES_ENV)
                 .spawn()
@@ -561,7 +573,7 @@ pub fn start_if_new() {
     let _ = std::thread::Builder::new().name("lattice-tour-start".into()).spawn(|| {
         std::thread::sleep(Duration::from_millis(1500));
         log::info!("first run: starting the tour");
-        start();
+        spawn(&["--tour", UNLESS_SHOWING]);
     });
 }
 
@@ -578,7 +590,9 @@ pub fn run(args: &[String]) {
     let quit = process::Signal::open("lattice-tour-quit");
     let Some(lock) = process::single_instance("lattice-tour") else {
         // One is showing: this asks it to end.
-        if let Some(q) = quit {
+        if let Some(q) = quit
+            && !args.iter().any(|a| a == UNLESS_SHOWING)
+        {
             q.set();
         }
         return;
@@ -587,6 +601,10 @@ pub fn run(args: &[String]) {
         let _ = QUIT.set(q);
     }
     std::mem::forget(lock);
+    if cfg!(target_os = "macos") {
+        mac::run();
+        return;
+    }
 
     let cfg = config::load();
     let pal = Palette::from_config(&cfg.bar);

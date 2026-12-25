@@ -1,138 +1,156 @@
-//! The animation back end on macOS. A preview is a snapshot of the window
-//! (CGWindowListCreateImage, which needs the Screen Recording permission; without it there's
-//! no snapshot and windows move instantly). Snapshots glide as layers of one transparent,
-//! click-through overlay window over every monitor, while the real window waits out of sight
-//! (`win::fade`). Unlike the DWM thumbnails on Windows they're still pictures: a window that
-//! redraws mid-glide shows its new content when it lands.
+//! The animation back end on macOS. No API makes another app's window transparent, or shows it
+//! anywhere but where it is, so while windows change tiles their part of the screen is covered
+//! (`stage`): a picture of what's behind them, and on it a card for each of them, a picture that
+//! glides. The windows themselves move to their new tiles at once, underneath. Their apps then
+//! have the glide to redraw in, and each card fades over to what its app drew (`mover`), so text
+//! is never stretched and there's nothing left to jump when the cover goes. Until its new
+//! picture is there a card keeps the old one at its own size, cut off where the window has
+//! become smaller and its edge drawn out where it has become bigger.
+//!
+//! Pictures need the Screen Recording permission; without it windows move instantly.
 //!
 //! The animator runs on the WM thread; AppKit wants its windows touched on the main thread, so
-//! every change to the overlay is queued there, in order. That hop is why the glides aren't
-//! stepped from here a frame at a time (they juddered: frames came late and unevenly, never on
-//! the display's beat). Each glide is handed to Core Animation whole instead (`glide`), as a
-//! keyframe animation sampled from lattice's own curve, timed on Core Animation's clock; the
-//! render server plays it at the display's refresh rate, whatever the WM or main thread is doing.
+//! the changes a batch makes are gathered here and go there as one. Each glide is handed to
+//! Core Animation whole, as keyframes sampled from lattice's own curve and timed on Core
+//! Animation's clock: the render server plays it at the display's refresh rate, whatever the WM
+//! or main thread is doing. Every glide of a batch has the same clock, so edges that meet stay
+//! together.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-
 use super::ffi::*;
-use super::{main_async, screens};
+use super::{corners, main_async, on_main, overlay, screens};
 use crate::anim::{Backend, Path, Thumb};
 use crate::layout::Rect;
 use crate::platform::{WindowId, win::{self, Faded}};
-use crate::shared::mark_faded;
 
+pub(super) mod mover;
+pub(super) mod picture;
 pub mod preview;
+pub(super) mod stage;
 
-/// NSFloatingWindowLevel, as the focus border; the launcher and bar stay above.
-const LEVEL: isize = 3;
-/// CanJoinAllSpaces | Stationary | IgnoresCycle.
-const ON_EVERY_SPACE: usize = 1 | (1 << 4) | (1 << 6);
+pub(crate) use stage::presented;
+
+/// Never on macOS: the windows of a workspace are other apps', parked past a screen corner and
+/// brought back by moving them. Sliding still pictures of them over the top showed windows
+/// flying off and coming home, on top of moves some apps animate themselves. A switch is one
+/// move per window, at once; `animations` is only for windows changing tiles.
+pub fn slides_workspaces() -> bool {
+    false
+}
+
+/// How far past the moving windows the cover reaches (points): over their shadows.
+const COVER_MARGIN: i32 = 24;
+/// How long the WM thread waits for the main thread to put the cover up. It's busy if it takes
+/// this long; the glides start without it, a little late.
+const COVER_WAIT: Duration = Duration::from_millis(250);
+
+/// How long quitting waits for windows still on their way.
+const QUIT_WAIT: Duration = Duration::from_millis(600);
+
+/// A window's card, as the WM thread knows it.
+struct Card {
+    window: WindowId,
+    /// Where its glide starts, and everywhere it has been sent since.
+    spots: Vec<Rect>,
+}
+
+/// What a batch has asked for so far.
+#[derive(Default)]
+struct Batch {
+    new: Vec<Thumb>,
+    gone: Vec<Thumb>,
+    raised: Vec<Thumb>,
+    glides: Vec<stage::Glide>,
+    /// The batch's glides start here, on the animator's clock.
+    start: Option<Instant>,
+}
 
 #[derive(Default)]
 pub struct Native {
     next: Thumb,
-    /// The overlay's frame (pixels): every monitor.
-    desk: Option<Rect>,
+    cards: HashMap<Thumb, Card>,
+    batch: Batch,
+    /// The card the focus border goes along with.
+    outline: Option<Thumb>,
+    /// `outline` as the stage has it.
+    outlined: Option<Thumb>,
+    /// What's covered now, a rect per monitor.
+    covered: Vec<Rect>,
+    /// Windows came or went since the cover's pictures were taken.
+    stale: bool,
 }
 
-/// A CGImage made on the WM thread, handed to the main thread with its one reference.
-struct Image(*mut c_void);
-unsafe impl Send for Image {}
-
 impl Backend for Native {
-    fn fade(&mut self, h: WindowId) -> Option<Faded> {
-        let f = win::fade(h)?;
-        mark_faded(h, Some(f));
-        Some(f)
+    /// Nothing to do: the cover hides it, wherever it is.
+    fn fade(&mut self, _: WindowId) -> Option<Faded> {
+        Some(Faded::default())
     }
 
-    fn unfade(&mut self, h: WindowId, f: Faded) {
-        win::unfade(h, f);
-        mark_faded(h, None);
-    }
+    fn unfade(&mut self, _: WindowId, _: Faded) {}
 
     fn preview(&mut self, h: WindowId) -> Option<Thumb> {
-        let image = snapshot(h)?;
-        let desk = desktop();
-        if self.desk != Some(desk) {
-            self.desk = Some(desk);
-            let frame = screens::cocoa_rect(desk);
-            main_async(move |mtm| with_overlay(mtm, |o| o.window.setFrame_display(frame, false)));
+        if !unsafe { CGPreflightScreenCaptureAccess() } {
+            super::unsupported("animations without the Screen Recording permission");
+            return None;
         }
+        // One that had landed, still up with the others: the new card takes its place.
+        let landed: Vec<Thumb> = self.cards.iter().filter(|(_, c)| c.window == h).map(|(t, _)| *t).collect();
+        landed.into_iter().for_each(|t| self.drop_preview(t));
         self.next += 1;
-        let t = self.next;
-        let s = screens::scale();
-        main_async(move |mtm| {
-            let image = image; // the whole Image (Send), not its pointer field
-            with_overlay(mtm, |o| {
-                let clip: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), new] };
-                let layer: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), new] };
-                unsafe {
-                    let _: () = msg_send![&*clip, setMasksToBounds: true];
-                    let _: () = msg_send![&*clip, setHidden: true];
-                    let _: () = msg_send![&*layer, setContentsScale: s];
-                    let _: () = msg_send![&*layer, setContents: image.0 as *const AnyObject];
-                    CGImageRelease(image.0);
-                    let _: () = msg_send![&*clip, addSublayer: &*layer];
-                    let _: () = msg_send![&*o.root, addSublayer: &*clip];
-                }
-                o.thumbs.insert(t, (clip, layer));
-            })
-        });
-        Some(t)
+        self.cards.insert(self.next, Card { window: h, spots: Vec::new() });
+        self.batch.new.push(self.next);
+        Some(self.next)
     }
 
-    fn show(&mut self, t: Thumb, at: Rect, clip: Option<Rect>) {
-        let Some(desk) = self.desk else { return };
-        let s = screens::scale();
-        main_async(move |mtm| {
-            with_overlay(mtm, |o| {
-                let Some((c, layer)) = o.thumbs.get(&t) else { return };
-                let c_rect = clip.unwrap_or(desk);
-                unsafe {
-                    let _: () = msg_send![&**c, setFrame: layer_rect(c_rect, desk, s)];
-                    // The picture sits inside its clip layer, placed relative to it.
-                    let _: () = msg_send![&**layer, setFrame: layer_rect(at, c_rect, s)];
-                    let _: () = msg_send![&**c, setHidden: false];
-                }
-                if !o.shown {
-                    o.window.orderFrontRegardless();
-                    o.shown = true;
-                }
-            })
-        });
+    /// Only ever says where a card starts (`drives_glides`).
+    fn show(&mut self, t: Thumb, at: Rect, _: Option<Rect>) {
+        if let Some(c) = self.cards.get_mut(&t) {
+            c.spots.push(at);
+        }
     }
 
     fn drop_preview(&mut self, t: Thumb) {
-        main_async(move |mtm| {
-            with_overlay(mtm, |o| {
-                if let Some((c, _)) = o.thumbs.remove(&t) {
-                    unsafe {
-                        let _: () = msg_send![&*c, removeFromSuperlayer];
-                    }
-                }
-            })
-        });
+        self.cards.remove(&t);
+        if let Some(i) = self.batch.new.iter().position(|n| *n == t) {
+            self.batch.new.remove(i);
+        } else {
+            self.batch.gone.push(t);
+        }
+    }
+
+    fn retire(&mut self, _: Thumb) {}
+
+    fn raise(&mut self, t: Thumb) -> bool {
+        self.batch.raised.push(t);
+        true
+    }
+
+    fn outline(&mut self, t: Option<Thumb>) {
+        self.outline = t;
     }
 
     fn idle(&mut self) {
-        main_async(|mtm| {
-            with_overlay(mtm, |o| {
-                if o.shown {
-                    o.window.orderOut(None);
-                    o.shown = false;
-                }
-            })
-        });
+        self.batch = Batch::default();
+        // Called for good measure too, with nothing up.
+        if !self.covered.is_empty() {
+            self.uncover();
+        }
+    }
+
+    fn forget(&mut self, h: WindowId) {
+        let its: Vec<Thumb> = self.cards.iter().filter(|(_, c)| c.window == h).map(|(t, _)| *t).collect();
+        its.into_iter().for_each(|t| self.drop_preview(t));
+    }
+
+    fn look_again(&mut self) {
+        self.stale = true;
+    }
+
+    fn finish(&mut self) {
+        mover::finish(QUIT_WAIT);
+        win::restore_all_enhanced();
     }
 
     fn is_visible(&self, h: WindowId) -> bool {
@@ -140,70 +158,170 @@ impl Backend for Native {
     }
 
     fn place(&mut self, h: WindowId, r: Rect) {
-        win::place(h, r);
+        mover::place(h, r);
     }
 
-    fn arrived(&self, h: WindowId, r: Rect) -> bool {
-        win::frame_rect(h) == Some(r)
+    fn arrived(&self, h: WindowId, _: Rect) -> bool {
+        mover::arrived(h)
     }
 
     fn drives_glides(&self) -> bool {
         true
     }
 
-    fn glide(&mut self, t: Thumb, path: Path, clip: Option<Rect>) {
-        let Some(desk) = self.desk else { return };
-        let s = screens::scale();
-        let c_rect = clip.unwrap_or(desk);
+    fn covers(&self) -> bool {
+        true
+    }
+
+    fn prepare(&mut self, ends: &[(Thumb, Rect)]) {
+        for (t, to) in ends {
+            if let Some(c) = self.cards.get_mut(t) {
+                c.spots.push(*to);
+            }
+        }
+        // Windows move under the cover: it reaches over where they were and where they'll be.
+        let margin = (COVER_MARGIN as f64 * screens::scale()) as i32;
+        let spots: Vec<Rect> = self.cards.values().flat_map(|c| c.spots.iter().copied()).collect();
+        let reach: Vec<Rect> = screens::cached().iter().filter_map(|m| reach(&spots, m.rect, margin)).collect();
+        let enough = reach.iter().all(|r| self.covered.iter().any(|c| intersection(*c, *r) == Some(*r)));
+        let stale = std::mem::take(&mut self.stale);
+        if reach.is_empty() || self.batch.new.is_empty() && enough && !stale {
+            return;
+        }
+        self.covered = reach;
+        let scene = self.photograph();
+        let (gone, raised) = (std::mem::take(&mut self.batch.gone), std::mem::take(&mut self.batch.raised));
+        let outline = self.outline;
+        self.outlined = outline;
+        // It's on screen, at least on its way there, once this is back: windows can move.
+        if on_main(move |mtm| stage::cover(mtm, scene, &gone, &raised, outline), COVER_WAIT).is_none() {
+            log::warn!("animation: the cover is late");
+        }
+    }
+
+    fn glide(&mut self, t: Thumb, path: Path, _: Option<Rect>) {
+        self.batch.start.get_or_insert(path.start);
+        self.batch.glides.push(stage::Glide { card: t, frames: keyframes(&path), dur: path.dur.as_secs_f64() });
+    }
+
+    fn commit(&mut self) {
+        let b = std::mem::take(&mut self.batch);
+        let outline = self.outline;
+        if self.cards.is_empty() {
+            // Every window it was for has gone elsewhere (another workspace, say).
+            if !self.covered.is_empty() {
+                self.uncover();
+            }
+            return;
+        }
+        if b.glides.is_empty() && b.gone.is_empty() && b.raised.is_empty() && self.outlined == outline {
+            return;
+        }
+        self.outlined = outline;
         // Core Animation's clock and `Instant` both count from boot, but only their difference
-        // now is known: the glide's start on its clock is now plus how far off the start is.
-        let lead = seconds_until(path.start, Instant::now());
-        let begin = unsafe { CACurrentMediaTime() } + lead;
-        let frames = keyframes(&path, c_rect, s);
-        let end = layer_rect(path.to, c_rect, s);
-        let dur = path.dur.as_secs_f64();
-        main_async(move |mtm| {
-            with_overlay(mtm, |o| {
-                let Some((c, layer)) = o.thumbs.get(&t) else { return };
-                unsafe {
-                    let _: () = msg_send![&**c, setFrame: layer_rect(c_rect, desk, s)];
-                    // Where it rests once the animation is over (and its model value meanwhile).
-                    let _: () = msg_send![&**layer, setFrame: end];
-                }
-                if dur > 0.0 {
-                    // A glide that starts now, reaching the main thread late (it was busy), starts
-                    // when it gets here: it would jump ahead otherwise. One already under way (a
-                    // raised preview carrying on) keeps its time.
-                    let begin = if lead >= 0.0 { begin.max(unsafe { CACurrentMediaTime() }) } else { begin };
-                    add_glide(layer, &frames, dur, begin);
-                }
-            })
-        });
+        // now is known: the start on its clock is now plus how far off the start is.
+        let begin = unsafe { CACurrentMediaTime() } + b.start.map_or(0.0, |s| seconds_until(s, Instant::now()));
+        main_async(move |_| stage::go(b.glides, begin, &b.gone, &b.raised, outline));
     }
 
     fn warmup(&self) -> Duration {
-        // A snapshot is taken before its glide starts, of the window as it is: there's no
-        // first paint to wait for, and the incoming workspace starts with the outgoing one.
+        // Nothing slides in.
         Duration::ZERO
     }
+}
+
+impl Native {
+    /// Takes the cover down: fading into the windows that landed, which look the same, or at
+    /// once when none did and it's a picture of how things were.
+    fn uncover(&mut self) {
+        let landed = !self.cards.is_empty();
+        self.cards.clear();
+        self.covered.clear();
+        (self.outline, self.outlined, self.stale) = (None, None, false);
+        main_async(move |_| stage::clear(landed));
+    }
+
+    /// Pictures of everything the cover needs: what's behind the cards, what stands among and in
+    /// front of them, and each new card's window as it is on screen now.
+    fn photograph(&self) -> stage::Scene {
+        let moving: Vec<WindowId> = self.cards.values().map(|c| c.window).collect();
+        let list = picture::windows();
+        let ours = overlay::numbers();
+        // Front to back: what comes before the last moving window may be drawn over it.
+        let last = list.iter().rposition(|w| moving.contains(&w.id)).map_or(0, |i| i + 1);
+        let still = |w: &&picture::Window| !moving.contains(&w.id) && !ours.contains(&w.id);
+        let behind: Vec<WindowId> = list[last..].iter().filter(still).map(|w| w.id).collect();
+        mover::set_behind(behind.clone());
+
+        // How high each window is, so the pictures stack as the windows do.
+        let order: Vec<(WindowId, f64)> = list.iter().rev().enumerate().map(|(i, w)| (w.id, i as f64)).collect();
+        let height = |id: WindowId| order.iter().find(|o| o.0 == id).map_or(0.0, |o| o.1);
+        let margin = (COVER_MARGIN as f64 * screens::scale()) as i32;
+        // With its shadow, as far as the cover goes: past that the window itself shows.
+        let among: Vec<(WindowId, Rect)> = list[..last]
+            .iter()
+            .filter(still)
+            .filter_map(|w| Some((w.id, w.frame?)))
+            .flat_map(|(id, f)| {
+                let whole = Rect::new(f.x - margin, f.y - margin, f.w + 2 * margin, f.h + 2 * margin);
+                self.covered.iter().filter_map(move |c| intersection(whole, *c)).map(move |r| (id, r))
+            })
+            .collect();
+        let new: Vec<(Thumb, WindowId, Rect)> = self.batch.new.iter().filter_map(|t| self.cards.get(t).and_then(|c| Some((*t, c.window, *c.spots.first()?)))).collect();
+
+        // A few milliseconds each, so all at once.
+        std::thread::scope(|s| {
+            let behind = &behind;
+            let backs: Vec<_> = self.covered.iter().map(|r| s.spawn(move || (*r, picture::take(behind, *r)))).collect();
+            let among: Vec<_> = among.iter().map(|&(id, at)| (height(id), s.spawn(move || (at, picture::take(&[id], at))))).collect();
+            let cards: Vec<_> = new
+                .iter()
+                .map(|(t, h, r)| {
+                    s.spawn(move || stage::NewCard { card: *t, window: *h, at: *r, radius: corners::radius(*h) as f64, picture: picture::of_window(*h, behind, *r) })
+                })
+                .collect();
+            stage::Scene {
+                back: backs.into_iter().filter_map(|j| j.join().ok()).filter_map(|(at, p)| Some((at, p?))).collect(),
+                among: among.into_iter().filter_map(|(z, j)| Some((z, j.join().ok()?))).filter_map(|(z, (at, p))| Some((z, at, p?))).collect(),
+                cards: cards.into_iter().filter_map(|j| j.join().ok()).collect(),
+                order: order.clone(),
+            }
+        })
+    }
+
+    /// Takes `h`'s picture again at `r` once it's had time to redraw there. For the demo, whose
+    /// windows lattice moves itself; `mover` does this for the windows it moves.
+    fn redrawn(&self, h: WindowId, r: Rect) {
+        mover::picture_later(h, r);
+    }
+}
+
+/// The part of monitor `mon` that `spots` cover, and `margin` around it.
+fn reach(spots: &[Rect], mon: Rect, margin: i32) -> Option<Rect> {
+    let on: Vec<Rect> = spots.iter().filter_map(|r| intersection(*r, mon)).collect();
+    let (x, y) = (on.iter().map(|r| r.x).min()? - margin, on.iter().map(|r| r.y).min()? - margin);
+    let (x1, y1) = (on.iter().map(|r| r.right()).max()? + margin, on.iter().map(|r| r.bottom()).max()? + margin);
+    intersection(Rect::new(x, y, x1 - x, y1 - y), mon)
+}
+
+fn intersection(a: Rect, b: Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (w, h) = (a.right().min(b.right()) - x, a.bottom().min(b.bottom()) - y);
+    (w > 0 && h > 0).then(|| Rect::new(x, y, w, h))
 }
 
 /// How many keyframes a second of glide gets: twice a 120 Hz display's frames, so the straight
 /// lines Core Animation draws between them follow the curve closer than a pixel.
 const KEYS_PER_SEC: f64 = 240.0;
 
-/// `path` sampled evenly in time, as layer frames inside a parent covering `parent`
-/// (unrounded: Core Animation draws in between pixels).
-fn keyframes(path: &Path, parent: Rect, s: f64) -> Vec<NSRect> {
+/// `path` sampled evenly in time (x, y, w, h; pixels, unrounded: Core Animation draws in
+/// between them).
+fn keyframes(path: &Path) -> Vec<[f64; 4]> {
     let n = ((path.dur.as_secs_f64() * KEYS_PER_SEC).ceil() as usize).max(2);
-    let (a, b) = (path.from, path.to);
-    let lerp = |p: i32, q: i32, k: f64| p as f64 + (q - p) as f64 * k;
     (0..=n)
         .map(|i| {
-            let k = path.curve.at(i as f32 / n as f32) as f64;
-            let (x, y) = (lerp(a.x, b.x, k), lerp(a.y, b.y, k));
-            let (w, h) = (lerp(a.w, b.w, k).max(1.0), lerp(a.h, b.h, k).max(1.0));
-            layer_rect_f(x, y, w, h, parent, s)
+            let [x, y, w, h] = path.frame(i as f32 / n as f32).map(f64::from);
+            [x, y, w.max(1.0), h.max(1.0)]
         })
         .collect()
 }
@@ -216,174 +334,50 @@ fn seconds_until(t: Instant, now: Instant) -> f64 {
     }
 }
 
-/// Gives `layer` a glide through `frames` (evenly spaced in time), `dur` seconds from
-/// `begin` on Core Animation's clock, replacing the one it had. Before `begin` it holds the
-/// first frame (a staggered window waiting its turn); after, the layer's own frame shows.
-fn add_glide(layer: &AnyObject, frames: &[NSRect], dur: f64, begin: f64) {
-    let last = (frames.len() - 1).max(1) as f64;
-    unsafe {
-        let positions: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
-        let bounds: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
-        let times: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
-        for (i, f) in frames.iter().enumerate() {
-            let centre = NSPoint::new(f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0);
-            let p: Retained<AnyObject> = msg_send![class!(NSValue), valueWithPoint: centre];
-            let b: Retained<AnyObject> = msg_send![class!(NSValue), valueWithRect: NSRect::new(NSPoint::new(0.0, 0.0), f.size)];
-            let k: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: i as f64 / last];
-            let _: () = msg_send![&*positions, addObject: &*p];
-            let _: () = msg_send![&*bounds, addObject: &*b];
-            let _: () = msg_send![&*times, addObject: &*k];
-        }
-        for (key, values) in [("position", &positions), ("bounds", &bounds)] {
-            let anim: Retained<AnyObject> = msg_send![class!(CAKeyframeAnimation), animationWithKeyPath: &*NSString::from_str(key)];
-            let _: () = msg_send![&*anim, setValues: &**values];
-            let _: () = msg_send![&*anim, setKeyTimes: &*times];
-            let _: () = msg_send![&*anim, setDuration: dur];
-            let _: () = msg_send![&*anim, setBeginTime: begin];
-            // kCAFillModeBackwards: the first frame until it begins.
-            let _: () = msg_send![&*anim, setFillMode: &*NSString::from_str("backwards")];
-            let _: () = msg_send![layer, addAnimation: &*anim, forKey: &*NSString::from_str(&format!("lattice.{key}"))];
-        }
-    }
-}
-
-/// Every monitor's rect, together (pixels).
-fn desktop() -> Rect {
-    let mons = screens::cached();
-    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for m in &mons {
-        x0 = x0.min(m.rect.x);
-        y0 = y0.min(m.rect.y);
-        x1 = x1.max(m.rect.right());
-        y1 = y1.max(m.rect.bottom());
-    }
-    if mons.is_empty() { Rect::new(0, 0, 1, 1) } else { Rect::new(x0, y0, x1 - x0, y1 - y0) }
-}
-
-/// `r` (top-left pixels) inside a parent layer covering `parent` (top-left pixels), in layer
-/// coordinates: points from the parent's bottom-left.
-fn layer_rect(r: Rect, parent: Rect, s: f64) -> NSRect {
-    layer_rect_f(r.x as f64, r.y as f64, r.w as f64, r.h as f64, parent, s)
-}
-
-/// `layer_rect` for a rect between pixels.
-fn layer_rect_f(x: f64, y: f64, w: f64, h: f64, parent: Rect, s: f64) -> NSRect {
-    let lx = (x - parent.x as f64) / s;
-    let ly = (parent.bottom() as f64 - (y + h)) / s;
-    NSRect::new(NSPoint::new(lx, ly), NSSize::new(w / s, h / s))
-}
-
-/// A picture of window `h` as it is now, without its shadow. None without the Screen Recording
-/// permission (macOS then hands back an image without the window in it).
-fn snapshot(h: WindowId) -> Option<Image> {
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
-        super::unsupported("animations without the Screen Recording permission");
-        return None;
-    }
-    let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
-    let image = unsafe { CGWindowListCreateImage(null, kCGWindowListOptionIncludingWindow, h as u32, kCGWindowImageBoundsIgnoreFraming) };
-    (!image.is_null()).then_some(Image(image))
-}
-
-/// The overlay and its previews; main thread only.
-struct Overlay {
-    window: Retained<NSWindow>,
-    root: Retained<AnyObject>,
-    thumbs: HashMap<Thumb, (Retained<AnyObject>, Retained<AnyObject>)>,
-    shown: bool,
-}
-
-thread_local! {
-    static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
-}
-
-/// Runs `f` on the overlay (made the first time), with implicit animations off: layers jump
-/// to where they're put, frame by frame.
-fn with_overlay(mtm: MainThreadMarker, f: impl FnOnce(&mut Overlay)) {
-    OVERLAY.with(|o| {
-        let mut o = o.borrow_mut();
-        let o = o.get_or_insert_with(|| create(mtm));
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), begin];
-            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-        }
-        f(o);
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), commit];
-        }
-    });
-}
-
-fn create(mtm: MainThreadMarker) -> Overlay {
-    let rect = screens::cocoa_rect(desktop());
-    let window = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false);
-        w.setReleasedWhenClosed(false);
-        w
-    };
-    window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
-    window.setIgnoresMouseEvents(true);
-    window.setHasShadow(false);
-    window.setLevel(LEVEL);
-    window.setCollectionBehavior(NSWindowCollectionBehavior(ON_EVERY_SPACE));
-    let view = window.contentView().expect("a window has a content view");
-    view.setWantsLayer(true);
-    let root: Retained<AnyObject> = unsafe { msg_send![&*view, layer] };
-    Overlay { window, root, thumbs: HashMap::new(), shown: false }
-}
-
-/// Where each preview is drawn this moment, as Core Animation has it (the presentation layer,
-/// mid-animation included): the picture's bottom-left inside its clip, in points; previews
-/// not drawn yet are left out. For the preview's frame trace; main thread only.
-pub(crate) fn presented() -> Vec<(Thumb, f64, f64)> {
-    OVERLAY.with(|o| {
-        let o = o.borrow();
-        let Some(o) = o.as_ref() else { return Vec::new() };
-        o.thumbs
-            .iter()
-            .filter_map(|(t, (_, layer))| {
-                // None until the layer has been on screen.
-                let shown: *mut AnyObject = unsafe { msg_send![&**layer, presentationLayer] };
-                let frame: NSRect = unsafe { msg_send![shown.as_ref()?, frame] };
-                Some((*t, frame.origin.x, frame.origin.y))
-            })
-            .collect()
-    })
-}
-
 /// No compositor clock to wait on: the caller sleeps a frame instead.
 pub fn wait_frame() -> bool {
     false
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn layer_rects_count_from_the_bottom_left() {
-        let desk = Rect::new(0, 0, 2000, 1000);
-        let r = layer_rect(Rect::new(100, 50, 400, 300), desk, 2.0);
-        assert_eq!((r.origin.x, r.origin.y, r.size.width, r.size.height), (50.0, 325.0, 200.0, 150.0));
-    }
-
-    #[test]
     fn keyframes_run_from_start_to_end_along_the_curve() {
         use crate::anim::{Kind, timing};
         use crate::config::AnimStyle;
         let t = timing(AnimStyle::Fancy, Kind::Move);
-        let (from, to) = (Rect::new(0, 0, 100, 100), Rect::new(400, 0, 100, 100));
-        let parent = Rect::new(0, 0, 1000, 1000);
-        let path = Path { from, to, start: Instant::now(), dur: t.dur, curve: t.curve };
-        let k = keyframes(&path, parent, 2.0);
-        assert_eq!(k.len(), (0.34 * KEYS_PER_SEC).ceil() as usize + 1);
-        let same = |a: NSRect, b: NSRect| (a.origin.x, a.origin.y, a.size.width, a.size.height) == (b.origin.x, b.origin.y, b.size.width, b.size.height);
-        assert!(same(k[0], layer_rect(from, parent, 2.0)));
-        assert!(same(*k.last().unwrap(), layer_rect(to, parent, 2.0)), "ends exactly where the layer rests");
-        // The fancy curve overshoots, and the keyframes keep it.
-        assert!(k.iter().any(|f| f.origin.x > 200.0), "past the target (200 points) on the way");
+        let path = Path { from: Rect::new(0, 0, 100, 100), to: Rect::new(400, 0, 300, 100), start: Instant::now(), dur: t.dur, curve: t.curve, kick: [0.0; 4] };
+        let k = keyframes(&path);
+        assert_eq!(k.len(), (t.dur.as_secs_f64() * KEYS_PER_SEC).ceil() as usize + 1);
+        assert_eq!((k[0], *k.last().unwrap()), ([0.0, 0.0, 100.0, 100.0], [400.0, 0.0, 300.0, 100.0]));
+        // It sets off gently: a frame in, still nearly where it was.
+        let frame = &k[(KEYS_PER_SEC / 60.0) as usize];
+        assert!(frame[0] < 60.0, "{frame:?} a frame in");
+    }
+
+    #[test]
+    fn two_windows_that_meet_stay_together_all_the_way() {
+        use crate::anim::{Kind, timing};
+        use crate::config::AnimStyle;
+        let t = timing(AnimStyle::Fancy, Kind::Move);
+        let start = Instant::now();
+        let path = |from, to| Path { from, to, start, dur: t.dur, curve: t.curve, kick: [0.0; 4] };
+        let left = keyframes(&path(Rect::new(10, 0, 700, 900), Rect::new(10, 0, 900, 900)));
+        let right = keyframes(&path(Rect::new(720, 0, 700, 900), Rect::new(920, 0, 500, 900)));
+        for (l, r) in left.iter().zip(&right) {
+            assert!((r[0] - (l[0] + l[2]) - 10.0).abs() < 0.01, "the gap between them stays 10");
+            assert!((r[0] + r[2] - 1420.0).abs() < 0.01, "the far edge doesn't move");
+        }
+    }
+
+    #[test]
+    fn the_cover_reaches_as_far_as_the_windows_and_no_further_than_the_screen() {
+        let mon = Rect::new(0, 0, 1000, 800);
+        let spots = [Rect::new(10, 40, 400, 700), Rect::new(420, 40, 300, 700), Rect::new(1200, 0, 50, 50)];
+        assert_eq!(reach(&spots, mon, 48), Some(Rect::new(0, 0, 768, 788)));
+        assert_eq!(reach(&spots[2..], mon, 48), None);
     }
 
     #[test]
